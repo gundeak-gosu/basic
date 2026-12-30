@@ -1,0 +1,5 @@
+node_modules/
+config.json
+.profile/
+state.json
+last-page.png

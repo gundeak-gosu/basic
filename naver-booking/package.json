@@ -1,0 +1,15 @@
+{
+  "name": "naver-booking",
+  "version": "0.1.0",
+  "private": true,
+  "description": "네이버 예약 빈자리를 감시하다가 조건에 맞으면 예약하는 개인용 도구",
+  "scripts": {
+    "setup": "playwright install chromium",
+    "login": "node src/main.js login",
+    "check": "node src/main.js check",
+    "watch": "node src/main.js watch",
+    "test": "node --test test/*.test.js"
+  },
+  "engines": { "node": ">=20" },
+  "dependencies": { "playwright": "1.63.0" }
+}
