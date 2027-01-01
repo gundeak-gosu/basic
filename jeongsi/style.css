@@ -39,3 +39,4 @@ dialog{border:0;padding:0;background:var(--bg);color:var(--ink);width:min(760px,
 .acts{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0}.star{font-size:20px}.empty{padding:26px 14px;text-align:center;color:var(--sub)}
 #toast{position:fixed;left:50%;bottom:22px;transform:translateX(-50%);background:var(--ink);color:var(--card);padding:10px 16px;border-radius:8px;opacity:0;pointer-events:none;transition:opacity .2s;max-width:92vw;z-index:9}#toast.on{opacity:1}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
+.why{display:block;font-size:13px;margin-top:4px;color:var(--sub)}.why b{color:var(--safe)}
