@@ -1,13 +1,16 @@
 /* 진학사 화면 캡처(사진·녹화)에서 숫자를 읽는다. 모든 처리는 브라우저 안에서만 하고 그림은 저장하지 않는다. */
 (function (root) {
   'use strict';
-  const V = 'vendor/ocr/'; let worker = null, base = '';
-  async function getWorker(tick) {
-    if (worker) return worker;
-    if (!root.Tesseract) await new Promise((ok, no) => { const s = document.createElement('script'); s.src = V + 'tesseract.min.js'; s.onload = ok; s.onerror = () => no(Error('글자 인식 부품을 불러오지 못했습니다. 인터넷 연결을 확인하세요.')); document.head.appendChild(s); });
-    base = new URL(V, location.href).href;
-    worker = await root.Tesseract.createWorker('kor', 1, { workerPath: base + 'worker.min.js', corePath: base + 'tesseract-core-simd-lstm.wasm.js', langPath: base.slice(0, -1), logger: m => tick && tick(m) }); return worker;
+  const V = 'vendor/ocr/'; let worker = null, base = '', lib = null;
+  const mk = () => root.Tesseract.createWorker('kor', 1, { workerPath: base + 'worker.min.js', corePath: base + 'tesseract-core-simd-lstm.wasm.js', langPath: base.slice(0, -1) });
+  async function getWorker() {
+    if (!root.Tesseract) await (lib = lib || new Promise((ok, no) => { const s = document.createElement('script'); s.src = V + 'tesseract.min.js'; s.onload = ok; s.onerror = () => { lib = null; no(Error('글자 인식 부품을 불러오지 못했습니다. 인터넷 연결을 확인하세요.')); }; document.head.appendChild(s); }));
+    base = new URL(V, location.href).href; try { return await (worker = worker || mk()); } catch (e) { worker = null; throw e; }
   }
+  /* 동영상은 여러 장면을 동시에 읽는다: 장면마다 판독기를 하나씩 빌려 쓰고 돌려준다 */
+  const SLOTS = /Mobi|Android|iPhone|iPad/.test(navigator.userAgent) ? 1 : Math.min(3, Math.max(1, (navigator.hardwareConcurrency || 2) - 1)), idle = [], wait = []; let made = 0;
+  async function borrow() { const first = await getWorker(); if (idle.length) return idle.pop(); if (made < SLOTS) { const n = made++; if (!n) return first; try { return await mk(); } catch (e) { made = 1e9; } } return new Promise(ok => wait.push(ok)); }
+  const giveBack = w => wait.length ? wait.shift()(w) : idle.push(w);
   const canvas = (w, h) => { const c = document.createElement('canvas'); c.width = w; c.height = h; return c; };
 
   /* ── 진학사 점수 글꼴(일곱 획)을 획 단위로 읽기 ── */
@@ -29,43 +32,92 @@
       out.push({ s: t, x0: e[0].x0, x1: e[e.length - 1].x1 }); }
     return out;
   }
+  const OKN = /^(?=.{3})\d{1,4}(\.\d+)?$/, TH = [150, 164, 176, 188, 198, 208];
+  /* PC 녹화용: 획이 얇고 흐리므로 진하기 여섯 단계로 읽어 같은 자리의 온전한 값끼리 다수결. 표가 갈리면 버린다 */
+  function segPC(at, W, y0, y1, x0, x1, u) {
+    const C = []; for (const th of TH) { const B = at(th), g = []; let s = -1;
+      for (let x = x0; x <= x1; x++) { let ink = false; if (x < x1) for (let y = y0; y < y1; y++) if (B[y * W + x]) { ink = true; break; } if (ink && s < 0) s = x; else if (!ink && s >= 0) { let a = y1, b = y0; for (let y = y0; y < y1; y++) for (let q = s; q < x; q++) if (B[y * W + q]) { if (y < a) a = y; if (y > b) b = y; } g.push({ x0: s, x1: x, y0: a, y1: b + 1 }); s = -1; } }
+      const G = []; for (const q of g) { const e = G[G.length - 1]; if (e && q.x0 - e[e.length - 1].x1 <= u) e.push(q); else G.push([q]); }
+      for (const e of G) { const hs = e.map(q => q.y1 - q.y0), mx = Math.max(...hs), big = hs.filter(h => h > mx * .5).sort((a, b) => a - b), H = big[big.length >> 1]; if (H < u * .5 || H > u * 1.3 || e.length < 3) continue; const f = e.filter(q => Math.abs(q.y1 - q.y0 - H) < H * .15); if (!f.length) continue; const top = Math.min(...f.map(q => q.y0)), bot = Math.max(...f.map(q => q.y1)); let t = '';
+        for (const q of e) { const w = q.x1 - q.x0, h = q.y1 - q.y0; t += h < H * .45 && w < H * .45 && q.y0 > top + H * .5 ? '.' : Math.abs(h - H) > H * .2 ? '?' : w < H * .36 ? '1' : glyph(B, W, q.x0, q.x1, top, bot); }
+        t = t.replace(/^\?+|\?+$/g, ''); if (OKN.test(t)) { const x = (e[0].x0 + e[e.length - 1].x1) / 2, c = C.find(c => Math.abs(c.x - x) < u * 1.6); if (c) c.v.push(t); else C.push({ x, v: [t] }); } } }
+    return C.sort((a, b) => a.x - b.x).map(c => { const m = mode(c.v), k = c.v.filter(v => v === m).length; return { x: c.x / W, s: k * 2 > c.v.length ? m : '?' }; });
+  }
+  /* 배터리의 파란 막대 길이로 칸수 세기 (아홉 칸 중 몇 칸이 찼나) */
+  function fillKan(d, W, y0, a, b) {
+    const need = (b - a) * .25; let s = -1, run = null; for (let x = Math.round(W * .1); x < W * .5; x++) { let n = 0; for (let y = a; y < b; y++) { const i = ((y + y0) * W + x) * 4; if (d[i + 2] > 170 && d[i] < 135 && d[i + 2] - d[i] > 75) n++; } if (n >= need) { if (s < 0) s = x; } else if (s >= 0) { if (!run && x - s > W * .002) { run = [s, x]; } s = -1; if (run) break; } }
+    if (!run) return null; /* 글자 둘레의 흰 띠가 막대를 끊으므로 맨 윗줄에서 끝을 다시 잰다 */ let end = run[1]; for (let y = a; y < b; y++) { let x = run[0] + 2, g = 0; if (!((d[((y + y0) * W + x) * 4 + 2] - d[((y + y0) * W + x) * 4]) > 75)) continue; while (x < W * .5) { const i = ((y + y0) * W + x) * 4; if (d[i + 2] > 170 && d[i] < 135 && d[i + 2] - d[i] > 75) { g = 0; if (x > end) end = x; } else if (++g > 2) break; x++; } }
+    return { x0: run[0], n: (end + 1 - run[0]) / W, x1: run[0] + W * .037 };
+  }
   const cuts = (a, b) => a && b && Math.abs(a / b - 1) < .2 ? { first: a, last: b } : { first: null, last: null };
   const num = s => /^\d{2,4}(\.\d+)?$/.test(s) ? +s : null;
 
   /* ── 화면 한 장 ── */
-  async function readFrame(src, w0, h0) {
+  const blueAt = (d, i) => d[i + 2] > 170 && d[i] < 90 && d[i + 2] - d[i] > 90;
+  /* PC 화면: 위쪽 브라우저 창과 양옆 빈 곳을 잘라 내고 내용이 있는 가운데만 남긴다 (태블릿처럼 내용이 꽉 차면 그대로) */
+  function focus(src, w, h) {
+    const k = Math.min(1, 1400 / w), W = Math.round(w * k), H = Math.round(h * k), c = canvas(W, H), x = c.getContext('2d', { willReadFrequently: true }); x.drawImage(src, 0, 0, W, H); const d = x.getImageData(0, 0, W, H).data;
+    let y0 = -1, y1 = -1, l = W, r = 0; for (let y = 0; y < H; y++) { let n = 0, a = W, b = 0; for (let q = 0; q < W; q += 4) if (blueAt(d, (y * W + q) * 4)) { n++; if (q < a) a = q; b = q; } if (n > W / 4 * .6) { if (y0 < 0) y0 = y; y1 = y; if (a < l) l = a; if (b > r) r = b; } else if (y0 >= 0 && y - y1 > 4) { if (y1 - y0 > 12) break; y0 = -1; l = W; r = 0; } }
+    if (y0 < 0 || y1 - y0 < 12) return null; const bw = r - l, from = y1 + Math.round(bw * .05); if (from > H - 40) return null;
+    const ink = new Uint8Array(W); for (let q = l; q < r; q++) { let n = 0; for (let y = from; y < H; y++) { const i = (y * W + q) * 4; if (d[i] + d[i + 1] + d[i + 2] < 714) n++; } ink[q] = n > 2 ? 1 : 0; }
+    const win = Math.round(bw * .06); let n = 0, x0 = -1; for (let q = l; q < r; q++) { n += ink[q]; if (q - win >= l) n -= ink[q - win]; if (q - l >= win && n > win * .35) { x0 = q - win; while (x0 < q && !ink[x0]) x0++; break; } }
+    if (x0 < 0) return null; const m = Math.min(x0 - l, bw * .3); if (m < bw * .12) return null; const pad = bw * .025, a = Math.max(0, l + m - pad), b = Math.min(W, r - m + pad); return { x: a / k, y: y0 / k, w: (b - a) / k, h: (H - y0) / k };
+  }
+  /* 파란 밑줄이 그어진 탭: 0 모의지원 1 합격예측 2 예측변동 3 실제합격자 4 성적산출 5 입시결과 */
+  function tabOf(d, W, H, y0, y1) {
+    for (let y = y0; y < Math.min(H, y1); y++) { let s = -1; for (let q = 0; q <= W; q++) { const i = (y * W + q) * 4, on = q < W && d[i + 2] > 170 && d[i] < 150 && d[i + 2] - d[i] > 65; if (on && s < 0) s = q; else if (!on && s >= 0) { const n = q - s; if (n > W * .12 && n < W * .19) { const t = Math.round(((s + q) / 2 - W / 2) / n + 2.5); if (t >= 0 && t < 6) return t; } s = -1; } } } return -1;
+  }
+  async function readFrame(src0, w1, h1, pv) {
+    let src = src0, w0 = w1, h0 = h1; const fc = focus(src0, w1, h1) || pv && pv.fc && pv.w === w1 && pv.h === h1 && pv.fc || null; /* 제목 띠가 잠깐 안 보이는 장면은 바로 앞 장면의 자리를 쓴다 */ if (fc) { w0 = Math.round(fc.w); h0 = Math.round(fc.h); src = canvas(w0, h0); src.getContext('2d').drawImage(src0, fc.x, fc.y, fc.w, fc.h, 0, 0, w0, h0); }
     const k = Math.min(3, Math.max(.5, 2200 / Math.max(w0, h0))), W = Math.round(w0 * k), H = Math.round(h0 * k), c = canvas(W, H), x = c.getContext('2d', { willReadFrequently: true }); x.imageSmoothingQuality = 'high'; x.drawImage(src, 0, 0, W, H);
     const im = x.getImageData(0, 0, W, H), d = im.data, F = { title: '', gun: '', mine: null, rows: [], days: [], kr: {}, text: '' };
     /* 파란 제목 띠 */
     let bs = -1, be = -1; for (let y = 0; y < H; y++) { let n = 0; for (let q = 0; q < W; q += 8) { const i = (y * W + q) * 4; if (d[i + 2] > 170 && d[i] < 90 && d[i + 2] - d[i] > 90) n++; } if (n > W / 8 * .6) { if (bs < 0) bs = y; be = y; } else if (bs >= 0 && y - be > 6) { if (be - bs > 30) break; bs = -1; } }
-    const wk = await getWorker();
+    const tall = be - bs > W * .1; if (root.__od) F.dbg = []; F.tab = bs >= 0 ? tabOf(d, W, H, be + 8, be + W * (tall ? .2 : .09)) : fc ? tabOf(d, W, H, 8, W * .2) : -1; if (F.tab < 0 && bs < 0 && pv) F.tab = pv.tab; F.pc = !!fc; if (pv) { pv.fc = fc; pv.w = w1; pv.h = h1; pv.tab = F.tab; }
+    const wk = await borrow(); try { return await readBody(wk, fc, c, x, d, F, W, H, bs, be, tall); } finally { giveBack(wk); }
+  }
+  async function readBody(wk, fc, c, x, d, F, W, H, bs, be, tall) {
     if (bs >= 0 && be - bs > 30) {
       const th = be - bs, t = canvas(W, th), tx = t.getContext('2d'), ti = tx.createImageData(W, th); for (let i = 0, j = bs * W * 4; i < ti.data.length; i += 4, j += 4) { const v = Math.min(d[j], d[j + 1]) > 170 ? 0 : 255; ti.data[i] = ti.data[i + 1] = ti.data[i + 2] = v; ti.data[i + 3] = 255; } tx.putImageData(ti, 0, 0);
       const bx = boxOf(ti, W, th); if (bx) { F.gun = await gunBox(wk, d, W, bs, bx); tx.fillStyle = '#fff'; tx.fillRect(bx.x0 - 3, 0, bx.x1 - bx.x0 + 6, th); }
       await wk.setParameters({ tessedit_pageseg_mode: '6' }); const r = await wk.recognize(t, {}, { text: true, blocks: true }); const L = []; (r.data.blocks || []).forEach(b => b.paragraphs.forEach(p => p.lines.forEach(l => L.push(l)))); L.sort((a, b) => b.text.replace(/[^가-힣]/g, '').length - a.text.replace(/[^가-힣]/g, '').length);
-      const T = L.filter(l => l.text.replace(/[^가-힣]/g, '').length >= 2).sort((a, b) => a.bbox.y0 - b.bbox.y0).map(l => l.text.trim()).join(' ');
+      const lh0 = l => l.bbox.y1 - l.bbox.y0, _st = tall && L.forEach(l => { const m = /^\D{0,3}(\d{1,3})\s+\d{1,2}\.\d{1,2}\s+\d{1,5}\s+\d{1,5}\D{0,3}$/.exec(l.text.replace(/,/g, '').trim()); if (m) F.hs = +m[1]; window.__hd && console.log('머리', l.text.trim()); }), big = tall ? Math.max(...L.filter(l => l.text.replace(/[^가-힣]/g, '').length >= 4).map(lh0)) * .8 : 0, T = L.filter(l => l.text.replace(/[^가-힣]/g, '').length >= 2 && lh0(l) >= big).sort((a, b) => a.bbox.y0 - b.bbox.y0).map(l => l.text.trim()).join(' ');
       if (T) F.title = T.replace(/\s+/g, ' ').replace(/[\s_~<>vV8*.-]+$/, '').trim();
     }
+    let nk = 0; if (F.tab === 0 || F.tab > 2) return F; /* 모의지원·실제합격자 탭의 등수는 합격예측 등수와 다르므로 쓰지 않는다 */
     /* 본문: 어두운 글자만 남긴 흑백 그림 */
     const y0 = bs >= 0 ? be + 2 : 0, h = H - y0, B = new Uint8Array(W * h), B2 = new Uint8Array(W * h), t = canvas(W, h), tx = t.getContext('2d'), ti = tx.createImageData(W, h);
-    for (let i = 0, j = y0 * W * 4; i < B.length; i++, j += 4) { const l = .3 * d[j] + .59 * d[j + 1] + .11 * d[j + 2], sat = Math.max(d[j], d[j + 1], d[j + 2]) - Math.min(d[j], d[j + 1], d[j + 2]); B[i] = l < 150 && sat < 70 ? 1 : 0; B2[i] = l < 196 && sat < 60 ? 1 : 0; const v = l < 125 && sat < 70 ? 0 : 255; ti.data[i * 4] = ti.data[i * 4 + 1] = ti.data[i * 4 + 2] = v; ti.data[i * 4 + 3] = 255; } tx.putImageData(ti, 0, 0);
+    for (let i = 0, j = y0 * W * 4; i < B.length; i++, j += 4) { const l = .3 * d[j] + .59 * d[j + 1] + .11 * d[j + 2], sat = Math.max(d[j], d[j + 1], d[j + 2]) - Math.min(d[j], d[j + 1], d[j + 2]); B[i] = l < (fc ? 176 : 150) && sat < 70 ? 1 : 0; B2[i] = l < (fc ? 206 : 196) && sat < 60 ? 1 : 0; const v = fc ? sat < 90 ? Math.max(0, Math.min(255, (l - 60) * 1.7)) : 255 : l < 125 && sat < 70 ? 0 : 255; ti.data[i * 4] = ti.data[i * 4 + 1] = ti.data[i * 4 + 2] = v; ti.data[i * 4 + 3] = 255; } tx.putImageData(ti, 0, 0);
+    const lum = fc ? new Uint8Array(W * h) : null, TB = {}, at = th => TB[th] || (TB[th] = lum.map(v => v < th ? 1 : 0)), u = Math.round(W * .0118); let tk = t; if (fc) { for (let i = 0, j = y0 * W * 4; i < lum.length; i++, j += 4) lum[i] = Math.max(d[j], d[j + 1], d[j + 2]) - Math.min(d[j], d[j + 1], d[j + 2]) < 70 ? .3 * d[j] + .59 * d[j + 1] + .11 * d[j + 2] : 255; tk = canvas(W, h); const kx = tk.getContext('2d'), ki = kx.createImageData(W, h); for (let i = 0, j = y0 * W * 4; i < B.length; i++, j += 4) { const v = Math.max(0, Math.min(255, (Math.max(d[j], d[j + 1], d[j + 2]) - 70) * 2.6)); ki.data[i * 4] = ki.data[i * 4 + 1] = ki.data[i * 4 + 2] = v; ki.data[i * 4 + 3] = 255; } kx.putImageData(ki, 0, 0); }
     await wk.setParameters({ tessedit_pageseg_mode: '6' }); const r = await wk.recognize(t, {}, { text: true, blocks: true }); F.text = r.data.text;
     const lines = []; (r.data.blocks || []).forEach(b => b.paragraphs.forEach(p => p.lines.forEach(l => lines.push(l))));
     const tone = (a, b) => { const q = { b: 0, g: 0, y: 0, n: 0 }; for (let y = a; y < b; y += 2) for (let p = Math.round(W * .05); p < W * .9; p += 9) { const i = ((y + y0) * W + p) * 4, R = d[i], G = d[i + 1], U = d[i + 2]; if (R < 225) continue; q.n++; if (U - R >= 6) q.b++; else if (R - U >= 16) q.y++; else if (G - U >= 3 && G >= R) q.g++; } const m = q.n * .6; return q.b > m ? 'first' : q.y > m ? 'me' : q.g > m ? 'add' : 'out'; };
     const hs = lines.filter(l => /^\D{0,3}\d{1,4}\s?등|^\D{0,3}\d{1,2}\s?\/\s?\d/.test(l.text)).map(l => l.words[0].bbox.y1 - l.words[0].bbox.y0).sort((a, b) => a - b), LH = hs[hs.length >> 1];
     for (const l of lines) {
       const s = l.text.replace(/\s+/g, ' ').trim(), pp = s.match(/\d{1,3}(?:\.\d)?(?=\s?%)/g) || [], kr = /^\D{0,3}([1-9])\s?칸/.exec(s);
+      /* PC 요약: 내 등수/분석대상자수, 최초·최종 예상컷 (예측변동 탭에서는 진학사 줄만, 셀프 허수 줄은 버린다) */
+      const um = [...s.matchAll(/(\d{1,4})\s?등?\s?\/\s?(\d{1,4})\s?명/g)].filter(m => +m[1] <= +m[2]); if (um.length && /등/.test(s)) { if (/셀프|허수/.test(s)) continue; const q = { r: +um[0][1], total: +um[0][2] }; if (um[1]) q.last = +um[1][1]; const sm = /(\d{2,4}(?:\.\d+)?)\s?점/.exec(s.slice(0, um[0].index)); if (sm) q.sc = +sm[1]; let ex = 0; for (const z of l.words) if (/명/.test(z.text)) ex = z.bbox.x1;
+        if (ex && fc) { const z = l.words[0].bbox, my = (z.y0 + z.y1) / 2, v = segPC(at, W, Math.max(0, Math.round(my - u)), Math.min(h, Math.round(my + u)), ex + 4, Math.round(W * .97), u).slice(-2); if (v.length === 2) { q.c1 = num(v[0].s); q.c2 = num(v[1].s); } } F.sum = q; continue; }
+      const up = /(\d{1,4})\s?명\s+(1[0-2]|[1-9])\s?월\s?(\d{1,2})\s?일/.exec(s); if (up) { F.up = { total: +up[1], d: up[2].padStart(2, '0') + '/' + up[3].padStart(2, '0') }; continue; }
+      const yr = /^\D{0,3}20(2[3-6])\D/.exec(s + ' '); if (yr && pp.length >= 5) { const q = await pctLine(wk, t, W, h, l, 6); if (q) q.forEach((v, i) => { if (v !== null) (F.kr[7 - i] = F.kr[7 - i] || [null, null, null])[26 - yr[1]] = v; }); continue; }
       /* 대학별 칸수 합격률 3개년 표 */
       if (kr && /%/.test(s)) { const q = await pctLine(wk, t, W, h, l); if (q) F.kr[kr[1]] = q; continue; }
       if (/^\D{0,4}(?:추가합격|추합|충원)\s?[율률]/.test(s) && pp.length === 3) { F.fill = pp.map(Number); continue; }
       const rk = /^\D{0,3}(\d{1,4})\s?등\s?(\(나)?/.exec(s), dy = /^\D{0,3}(1[0-2]|0?[1-9])\s?\/\s?(\d{1,2})/.exec(s); if (/~/.test(s)) continue; const gap = !rk && !dy && /칸/.test(s) && !/칸\s?(이상|이하|수)/.test(s); if (!rk && !dy && !gap) continue;
+      if (fc) { /* PC 녹화 */
+        const z = l.words[0].bbox, my = (z.y0 + z.y1) / 2, a = Math.max(0, Math.round(my - u)), b = Math.min(h, Math.round(my + u)), pct = /%/.test(s);
+        if (dy && pct) { const D = dy[1].padStart(2, '0') + '/' + dy[2].padStart(2, '0'), w = l.words.find(q => (q.bbox.x0 + q.bbox.x1) / 2 > W * .17 && (q.bbox.x0 + q.bbox.x1) / 2 < W * .27); let n = w && /^\d{1,4}$/.test(w.text) ? +w.text : null; if (n === null) n = await digits(wk, t, W * .17, a, W * .1, b - a); if (n) F.days.push({ d: D, total: n }); continue; }
+        const f = fillKan(d, W, y0, a, b), fq = f ? f.n / .00385 + .4 : 0, fk = f && Math.abs(fq - Math.round(fq)) < .35 ? Math.round(fq) : null, o = f && (nk < 2 || !fk || Math.abs(fq - fk) > .15 || rk && rk[2]) && ++nk ? await kanBox(wk, tk, f.x0, f.x1, a, b) : null, kan = fk && (o === null || o === fk) ? fk : o && Math.abs(o - fq) < .6 ? o : null, seg = segPC(at, W, a, b, Math.round(f ? f.x1 + u * .6 : W * .3), Math.round(W * .97), u), near = x => { const q = seg.find(q => Math.abs(q.x - x) < .035); return q ? num(q.s) : null; }; F.dbg && F.dbg.push([s.slice(0, 9), f && f.n / .00385, o, seg]);
+        if (dy) { const D = dy[1].padStart(2, '0') + '/' + dy[2].padStart(2, '0'); if (kan) F.days.push({ d: D, kan, zone: tone(a, b), ...cuts(near(.504), near(.763)) }); continue; }
+        if (gap) continue; const s0 = seg.length ? seg[0].s : '', s1 = seg.length > 1 && Math.abs(seg[1].x - .501) < .03 ? seg[1].s : '', r = { r: +rk[1], kan, sc: num(s1.length > s0.length && s1.startsWith(s0) || s0 === '?' && s1 ? s1 : s0), zone: tone(a, b) }; if (rk[2] || r.zone === 'me') F.mine = r; else if (r.r > 0 && F.tab !== 2) F.rows.push(r); continue;
+      }
       const hw = l.words[0].bbox, lh = LH || hw.y1 - hw.y0, my = (hw.y0 + hw.y1) / 2, a = Math.max(0, Math.round(my - lh * .85)), b = Math.min(h, Math.round(my + lh * .85)), km = /(\d)\s?칸/.exec(s); let kx = 0; for (const q of l.words) if (/칸/.test(q.text)) kx = q.bbox.x1;
-      const pct = /%/.test(s); let kan = km ? +km[1] : null; if (kan === null || !kx) { /* 칸 숫자만 다시 */ const p = pct ? null : await kanAt(wk, t, W, h, a, b, hw.x1, lh); if (p) { kan = p.kan; kx = p.x1; } }
-      const sg = m => segLine(m, W, a, b, kx ? kx + Math.round(lh * .6) : Math.round(W * .32), Math.round(W * .97), lh).map(q => q.s), OKN = /^(?=.{3})\d{1,4}(\.\d+)?$/, good = q => q.filter(v => OKN.test(v)).length, trim = q => { while (q.length && !OKN.test(q[0]) && q[0] !== '-') q.shift(); return q; }, s1 = trim(sg(B)), s2 = trim(sg(B2)), g1 = good(s1), g2 = good(s2);
+      const pct = /%/.test(s); let kan = km ? +km[1] : null; if (kan === null || !kx) { /* 칸 숫자만 다시 */ const p = pct ? null : await kanAt(wk, tk, W, h, a, b, hw.x1, lh); if (p) { kan = p.kan; kx = p.x1; } }
+      const sg = m => segLine(m, W, a, b, kx ? kx + Math.round(lh * .6) : Math.round(W * .32), Math.round(W * .97), lh).map(q => q.s), good = q => q.filter(v => OKN.test(v)).length, trim = q => { while (q.length && !OKN.test(q[0]) && q[0] !== '-') q.shift(); return q; }, s1 = trim(sg(B)), s2 = trim(sg(B2)), g1 = good(s1), g2 = good(s2);
       /* 해상도가 낮으면 획이 흐려진다. 진하게·연하게 두 번 읽어 더 온전한 쪽을 쓰고, 둘 다 온전한데 서로 다르면 버린다 */
       const seg = g1 && g1 === g2 && s1.join() !== s2.join() ? s1.map((v, i) => v === s2[i] ? v : '?') : g2 > g1 ? s2 : s1;
       if (gap) { const c = num(seg[0] || ''); if (kan && c !== null) F.rows.push({ r: 0, kan, sc: c, zone: tone(a, b) }); continue; }
-      if (rk) { const o = { r: +rk[1], kan, sc: num(seg[0] || ''), zone: tone(a, b) }; if (rk[2] || o.zone === 'me') F.mine = o; else if (o.r > 0) F.rows.push(o); }
+      if (rk) { const o = { r: +rk[1], kan, sc: num(seg[0] || ''), zone: tone(a, b) }; if (rk[2] || o.zone === 'me') F.mine = o; else if (o.r > 0 && F.tab !== 2) F.rows.push(o); }
       else { const D = String(+dy[1]).padStart(2, '0') + '/' + String(+dy[2]).padStart(2, '0'); if (pct) { const n = s.slice(dy.index + dy[0].length).replace(/^\s*\(.?\)?/, '').match(/\d+(?:\.\d+)?/g); if (n) F.days.push({ d: D, total: +n[0] }); } else if (kan || num(seg[0] || '')) F.days.push({ d: D, kan, zone: tone(a, b), ...cuts(num(seg[0] || ''), num(seg[2] || '')) }); }
     }
     /* 등수 글자만 못 읽은 줄은 바로 위아래 등수 사이일 때만 채운다 */
@@ -83,11 +135,13 @@
     await wk.setParameters({ tessedit_pageseg_mode: '7', tessedit_char_whitelist: '가나다' }); const r = await wk.recognize(c, {}, { text: true }); await wk.setParameters({ tessedit_char_whitelist: '' }); const q = r.data.text.match(/[가나다]/g); return q ? mode(q) : '';
   }
   /* 합격률 줄은 오른쪽 세 칸만 크게 키워 숫자 전용으로 다시 읽는다 */
-  async function pctLine(wk, t, W, h, l) {
-    const lh = l.words[0].bbox.y1 - l.words[0].bbox.y0, g = []; for (const q of l.words) { const b = q.bbox, e = g[g.length - 1]; if (e && b.x0 - e.bbox.x1 < lh * 1.2) { e.text += q.text; e.bbox = { x0: e.bbox.x0, x1: b.x1, y0: Math.min(e.bbox.y0, b.y0), y1: Math.max(e.bbox.y1, b.y1) }; } else g.push({ text: q.text, bbox: b }); } const w = g.filter(q => /%/.test(q.text)).slice(-3); if (w.length < 3) return null; const o = []; await wk.setParameters({ tessedit_pageseg_mode: '7', tessedit_char_whitelist: '0123456789.%' });
+  async function pctLine(wk, t, W, h, l, N = 3) {
+    const lh = l.words[0].bbox.y1 - l.words[0].bbox.y0, g = []; for (const q of l.words) { const b = q.bbox, e = g[g.length - 1]; if (e && b.x0 - e.bbox.x1 < lh * 1.2) { e.text += q.text; e.bbox = { x0: e.bbox.x0, x1: b.x1, y0: Math.min(e.bbox.y0, b.y0), y1: Math.max(e.bbox.y1, b.y1) }; } else g.push({ text: q.text, bbox: b }); } const w = g.filter(q => /%/.test(q.text)).slice(-N); if (w.length < N) return null; const o = []; await wk.setParameters({ tessedit_pageseg_mode: '7', tessedit_char_whitelist: '0123456789.%' });
     for (const q of w) { const a = q.bbox, p = Math.round(lh * .5), cw = a.x1 - a.x0 + 2 * p, ch = a.y1 - a.y0 + 2 * p, v = [], m0 = /^(\d{1,2}\.\d|\d{1,3})\s?%$/.exec(q.text); if (m0 && +m0[1] <= 100) v.push(m0[1]); for (const s of [1, 1.6, 2.2]) { const c = canvas(cw * s, ch * s), x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height); x.imageSmoothingQuality = 'high'; x.drawImage(t, a.x0 - p, Math.max(0, a.y0 - p), cw, ch, 0, 0, cw * s, ch * s); const r = await wk.recognize(c, {}, { text: true }), m = /(\d{1,3}(?:\.\d)?)\s?%/.exec(r.data.text); if (m && +m[1] <= 100) v.push(m[1]); } const b = mode(v); if (!b || v.filter(z => z === b).length < 2) { o.push(null); continue; } o.push(+b); }
     await wk.setParameters({ tessedit_char_whitelist: '' }); return o.some(x => x !== null) ? o : null;
   }
+  async function digits(wk, t, x, y, w, h) { const c = canvas(w * 2, h * 2 + 20), g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.drawImage(t, x, y, w, h, 0, 10, w * 2, h * 2); await wk.setParameters({ tessedit_pageseg_mode: '7', tessedit_char_whitelist: '0123456789' }); const r = await wk.recognize(c, {}, { text: true }); await wk.setParameters({ tessedit_char_whitelist: '' }); const m = /\d{1,4}/.exec(r.data.text); return m ? +m[0] : null; }
+  async function kanBox(wk, t, x0, x1, a, b) { const w = x1 - x0, s = 3, h = b - a, c = canvas(w * .72 * s + 40, h * .8 * s + 40), g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.imageSmoothingQuality = 'high'; g.drawImage(t, x0 + w * .14, a + h * .1, w * .72, h * .8, 20, 20, w * .72 * s, h * .8 * s); await wk.setParameters({ tessedit_pageseg_mode: '7', tessedit_char_whitelist: '123456789칸' }); const r = await wk.recognize(c, {}, { text: true }); await wk.setParameters({ tessedit_char_whitelist: '' }); const m = /^\s*(\d)\s*칸/.exec(r.data.text); return m ? +m[1] : null; }
   async function kanAt(wk, t, W, h, a, b, x0, lh) {
     const w = Math.round(W * .45) - x0; if (w < 40) return null; const s = 2, c = canvas(w * s, (b - a) * s + 40), x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height); x.drawImage(t, x0 + 4, a, w, b - a, 0, 20, w * s, (b - a) * s); await wk.setParameters({ tessedit_pageseg_mode: '7' }); const r = await wk.recognize(c, {}, { text: true, blocks: true }); let o = null; (r.data.blocks || []).forEach(B => B.paragraphs.forEach(p => p.lines.forEach(l => l.words.forEach((q, i) => { const m = /(\d)\s?칸/.exec((i ? l.words[i - 1].text : '') + q.text); if (m && /칸/.test(q.text)) o = { kan: +m[1], x1: x0 + Math.round(q.bbox.x1 / s) }; })))); return o;
   }
@@ -114,23 +168,25 @@
   const sim = (a, b) => { if (!a || !b) return 0; a = jamo(a); b = jamo(b); const A = gram(a), B = gram(b); let n = 0; for (const g in A) if (B[g]) n += Math.min(A[g], B[g]); return 2 * n / Math.max(1, a.length + b.length - 2); };
   function merge(list) {
     const G = []; let cur = null; const sc = g => mode(g.mine.map(m => m.sc)); list = list.filter(f => nt(f.title).length >= 5).concat(list.filter(f => nt(f.title).length < 5));
-    for (const f of list) { const t = nt(f.title); if (t.length >= 5) { cur = G.find(g => sim(g.key, t) > .72) || null; if (!cur) G.push(cur = { key: t, titles: {}, guns: {}, rows: {}, days: {}, mine: [], kr: {}, text: '', n: 0, t: 0 }); cur.titles[f.title] = (cur.titles[f.title] || 0) + 1; if (f.gun) cur.guns[f.gun] = (cur.guns[f.gun] || 0) + 1; } else { const c = f.mine && f.mine.sc ? G.filter(g => sc(g) === f.mine.sc) : []; cur = c.length === 1 ? c[0] : null; } if (!cur) { if (!f.mine && !f.rows.length && !f.days.length && !f.seats) continue; G.push(cur = { key: '', titles: {}, guns: {}, rows: {}, days: {}, mine: [], kr: {}, text: '', n: 0, t: 0 }); }
-      cur.n++; cur.t = Math.max(cur.t, f.t || 0); for (const k in f.kr) (cur.kr[k] = cur.kr[k] || []).push(f.kr[k].join()); if (f.fill) cur.fill = f.fill; if (f.mine) cur.mine.push(f.mine); for (const r of f.rows) { (cur.rows[r.r] = cur.rows[r.r] || []).push(r); } for (const q of f.days) { const z = cur.days[q.d] = cur.days[q.d] || {}; for (const k in q) if (q[k] !== null && q[k] !== undefined) (z[k] = z[k] || []).push(q[k]); } cur.text += '\n' + f.text; }
+    for (const f of list) { const t = nt(f.title); if (t.length >= 5) { cur = G.find(g => sim(g.key, t) > .72) || null; if (!cur) G.push(cur = { key: t, titles: {}, guns: {}, rows: {}, days: {}, mine: [], sum: [], hs: [], up: [], kr: {}, text: '', n: 0, t: 0 }); cur.titles[f.title] = (cur.titles[f.title] || 0) + 1; if (f.gun) cur.guns[f.gun] = (cur.guns[f.gun] || 0) + 1; } else { const c = f.mine && f.mine.sc ? G.filter(g => sc(g) === f.mine.sc) : []; cur = c.length === 1 ? c[0] : null; } if (!cur) { if (!f.mine && !f.rows.length && !f.days.length && !f.seats) continue; G.push(cur = { key: '', titles: {}, guns: {}, rows: {}, days: {}, mine: [], sum: [], hs: [], up: [], kr: {}, text: '', n: 0, t: 0 }); }
+      cur.n++; cur.t = Math.max(cur.t, f.t || 0); for (const k in f.kr) (cur.kr[k] = cur.kr[k] || []).push(f.kr[k]); if (f.pc) cur.pc = 1; if (f.hs) cur.hs.push(f.hs); if (f.sum) cur.sum.push(f.sum); if (f.up) cur.up.push(f.up); if (f.fill) cur.fill = f.fill; if (f.mine) cur.mine.push(f.mine); for (const r of f.rows) { (cur.rows[r.r] = cur.rows[r.r] || []).push(r); } for (const q of f.days) { const z = cur.days[q.d] = cur.days[q.d] || {}; for (const k in q) if (q[k] !== null && q[k] !== undefined) (z[k] = z[k] || []).push(q[k]); } cur.text += '\n' + f.text; }
     return G.map(sum).filter(g => g.found);
   }
   const mode = a => { const c = {}; let b = null; for (const x of a) if (x !== null && x !== undefined) { c[x] = (c[x] || 0) + 1; if (b === null || c[x] > c[b]) b = x; } return b; };
   function sum(g) {
-    const o = { title: mode(Object.keys(g.titles).flatMap(t => Array(g.titles[t]).fill(t))) || '', gun: Object.keys(g.guns).sort((a, b) => g.guns[b] - g.guns[a])[0] || '', j: {}, days: {}, n: g.n, t: g.t, kr: null }, j = o.j; for (const k in g.kr) (o.kr = o.kr || {})[k] = mode(g.kr[k]).split(',').map(x => x === '' ? null : +x); if (o.kr) { /* 칸이 높을수록 합격률도 높아야 한다. 어긋난 숫자는 버린다 */ for (const k in o.kr) o.kr[k] = o.kr[k].map((x, i) => x !== null && Object.keys(o.kr).some(q => o.kr[q][i] !== null && (+q > +k && o.kr[q][i] < x - 15 || +q < +k && o.kr[q][i] > x + 15)) ? null : x); } if (g.fill) j.fill = g.fill;
+    const o = { title: mode(Object.keys(g.titles).flatMap(t => Array(g.titles[t]).fill(t))) || '', gun: Object.keys(g.guns).sort((a, b) => g.guns[b] - g.guns[a])[0] || '', j: {}, days: {}, n: g.n, t: g.t, kr: null }, j = o.j; for (const k in g.kr) (o.kr = o.kr || {})[k] = [0, 1, 2].map(i => mode(g.kr[k].map(a => a[i]))); if (o.kr) { /* 칸이 높을수록 합격률도 높아야 한다. 어긋난 숫자는 버린다 */ for (const k in o.kr) o.kr[k] = o.kr[k].map((x, i) => x !== null && Object.keys(o.kr).some(q => o.kr[q][i] !== null && (+q > +k && o.kr[q][i] < x - 15 || +q < +k && o.kr[q][i] > x + 15)) ? null : x); } if (g.fill) j.fill = g.fill;
     if (g.mine.length) { j.rank = mode(g.mine.map(m => m.r)); j.kan = mode(g.mine.map(m => m.kan)); j.sc = mode(g.mine.map(m => m.sc)); }
+    if (g.sum.length) { const v = k => mode(g.sum.map(q => q[k])), r = mode(g.mine.map(m => m.r).concat(g.sum.map(q => q.r))); j.rank = r; j.total = v('total'); if (v('last')) j.last = v('last'); if (!j.sc) j.sc = v('sc'); }
     const R = {}; for (const r in g.rows) R[r] = { kan: mode(g.rows[r].map(x => x.kan)), zone: mode(g.rows[r].map(x => x.zone)), sc: mode(g.rows[r].map(x => x.sc)) };
     /* 배경색이 바뀌는 등수 = 최초합·최종합 끝 */
     const ks = Object.keys(R).map(Number).sort((a, b) => a - b), edge = z => { let v = null; for (const k of ks) if (R[k].zone === z && R[k + 1] && R[k + 1].zone !== z && (z !== 'first' || R[k + 1].zone !== 'me')) v = k; return v; };
     const f = edge('first'), l = edge('add'); if (f) j.first = f; if (l) { j.last = l; if (R[l].sc) j.cut = R[l].sc; }
     /* 같은 칸 안에서 내 순서 (같은 칸의 위아래 경계가 다 보일 때만) */
     if (j.kan && j.rank) { let a = j.rank, b = j.rank; const same = k => k === +j.rank || R[k] && R[k].kan === +j.kan; while (same(a - 1)) a--; while (same(b + 1)) b++; if ((a === 1 || R[a - 1] && R[a - 1].kan) && R[b + 1] && R[b + 1].kan) { j.kanIdx = j.rank - a + 1; j.kanN = b - a + 1; } }
-    const ds = Object.keys(g.days).sort(); for (const d of ds) { const z = g.days[d], q = {}; for (const k in z) { const v = mode(z[k]); q[k] = k === 'zone' ? v : +v; } o.days[d] = q; }
-    const wd = ds.filter(d => o.days[d].last || o.days[d].kan), ld = wd[wd.length - 1]; if (ld) { const q = o.days[ld]; o.at = ld; if (q.kan && !j.kan) j.kan = q.kan; if (q.last) j.cut = q.last; if (q.zone && q.zone !== 'me') j.res = { first: '최초합격', add: '추가합격', out: '불합격' }[q.zone]; } const td = ds.filter(d => o.days[d].total).pop(); if (td) { j.total = o.days[td].total; o.at = o.at && o.at > td ? o.at : td; }
-    const s = g.text.replace(/,/g, ''), lab = (re, mx) => { const m = re.exec(s); return m && +m[1] > 0 && +m[1] <= mx ? +m[1] : undefined; }; const seats = lab(/모집\s?(?:인원|정원)[^\d\n]{0,12}(\d{1,3})\s?명?/, 400); if (seats) j.seats = seats; if (wd.length > 1) { const T = wd.filter(d => o.days[d].last).map(d => [d, o.days[d].last]); if (T.length > 1) o.tr = T; }
+    const yk = d => (+d.slice(0, 2) < 9 ? 1 : 0) + d, ds = Object.keys(g.days).sort((a, b) => yk(a) < yk(b) ? -1 : 1); /* 1월이 12월보다 뒤 */ for (const d of ds) { const z = g.days[d], q = {}; for (const k in z) { const v = mode(z[k]); q[k] = k === 'zone' ? v : +v; } o.days[d] = q; }
+    const wd = ds.filter(d => o.days[d].last || o.days[d].kan), ld = wd[wd.length - 1]; if (ld) { const q = o.days[ld]; o.at = ld; if (q.kan && !j.kan) j.kan = q.kan; if (q.last) j.cut = q.last; if (q.zone && q.zone !== 'me') j.res = { first: '최초합격', add: '추가합격', out: '불합격' }[q.zone]; } const td = ds.filter(d => o.days[d].total).pop(); if (td) { j.total = o.days[td].total; o.at = o.at && yk(o.at) > yk(td) ? o.at : td; }
+    if (g.up.length) { const d = mode(g.up.map(q => q.d)); if (!o.at || yk(d) >= yk(o.at)) { o.at = d; j.total = mode(g.up.map(q => q.total)); } } if (g.sum.length) { const c = mode(g.sum.map(q => q.c2)), t = mode(g.sum.map(q => q.total)); if (c) j.cut = c; if (t) j.total = t; }
+    const s = g.text.replace(/,/g, ''), lab = (re, mx) => { const m = re.exec(s); return m && +m[1] > 0 && +m[1] <= mx ? +m[1] : undefined; }; const seats = g.pc ? mode(g.hs) : lab(/모집\s?(?:인원|정원)[^\d\n]{0,12}(\d{1,3})\s?명?/, 400); if (seats) j.seats = seats; if (wd.length > 1) { const T = wd.filter(d => o.days[d].last).map(d => [d, o.days[d].last]); if (T.length > 1) o.tr = T; }
     for (const k in j) if (j[k] === null || j[k] === undefined || j[k] === '') delete j[k]; else if (k !== 'res' && k !== 'fill') j[k] = +j[k];
     o.found = Object.keys(j).length > 0 || ds.length > 0 || !!o.kr; return o;
   }
@@ -162,14 +218,16 @@
   }
   async function readAll(files, stat) {
     const fs = [], err = []; let i = 0;
-    for (const f of files) { i++; try { for await (const [s, w, h] of frames(f, p => stat && stat(i, files.length, p, fs.length))) { const q = await readFrame(s, w, h); q.t = fileTime(f); fs.push(q); stat && stat(i, files.length, null, fs.length); } } catch (e) { err.push({ name: f.name || '파일', m: e.message || String(e) }); } }
+    for (const f of files) { i++; const pv = {}, n0 = fs.length, run = new Set(); let bad = null, nd = 0; try { for await (const [s, w, h] of frames(f, p => stat && stat(i, files.length, p, fs.length))) { const at = n0 + nd++; fs[at] = null; /* 그림은 부르는 즉시 복사되므로 다음 장면으로 넘어가도 된다 */ const p = readFrame(s, w, h, pv).then(q => { q.t = fileTime(f); fs[at] = q; }, e => { bad = e; }).then(() => { run.delete(p); }); run.add(p); if (run.size >= SLOTS) await Promise.race(run); if (bad) throw bad; } while (run.size) await Promise.race(run); if (bad) throw bad; } catch (e) { err.push({ name: f.name || '파일', m: e.message || String(e) }); } await Promise.all(run); for (let k = fs.length - 1; k >= n0; k--) if (!fs[k]) fs.splice(k, 1);
+      /* 제목 띠가 안 보이는 장면: 앞뒤 장면의 학과가 같으면 그 학과 것이다 */
+      const S = fs.slice(n0), ttl = (a, d) => { for (let k = a; S[k]; k += d) if (nt(S[k].title).length >= 5) return S[k].title; return ''; }; S.forEach((q, k) => { if (nt(q.title).length < 5) { const a = ttl(k - 1, -1), b = ttl(k + 1, 1); if (a && (!b || sim(nt(a), nt(b)) > .72)) q.title = a; else if (!a && b && q.pc) q.title = b; } }); }
     return { groups: merge(fs), frames: fs.length, text: fs.map(f => f.title + '\n' + f.text).join('\n'), err };
   }
   /* PC에서 진학사 창을 공유해 두고, 화면이 바뀔 때마다 한 장씩 읽는다. 멈추면 그때까지 읽은 것을 합친다 */
   async function live(stat) {
     const m = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: 5 }, audio: false }), v = document.createElement('video'); v.muted = true; v.srcObject = m; await v.play();
-    const fs = [], q = [], err = []; let last = null, prev = null, on = true, busy = Promise.resolve(); const end = () => { on = false; m.getTracks().forEach(t => t.stop()); };
-    const tick = () => { if (!on || !v.videoWidth) return; const s = small(v, v.videoWidth, v.videoHeight), calm = prev && diff(prev, s) < .004; prev = s; if (!calm || last && diff(last, s) < .012 || q.length > 12) return; last = s; const c = canvas(v.videoWidth, v.videoHeight); c.getContext('2d').drawImage(v, 0, 0); q.push(c); stat(fs.length, q.length); busy = busy.then(async () => { const c = q[0]; try { const f = await readFrame(c, c.width, c.height); f.t = Date.now(); fs.push(f); } catch (e) { err.push({ name: '화면', m: e.message }); } q.shift(); stat(fs.length, q.length, fs[fs.length - 1]); }); };
+    const fs = [], q = [], err = [], pv = {}; let last = null, prev = null, on = true, busy = Promise.resolve(); const end = () => { on = false; m.getTracks().forEach(t => t.stop()); };
+    const tick = () => { if (!on || !v.videoWidth) return; const s = small(v, v.videoWidth, v.videoHeight), calm = prev && diff(prev, s) < .004; prev = s; if (!calm || last && diff(last, s) < .012 || q.length > 12) return; last = s; const c = canvas(v.videoWidth, v.videoHeight); c.getContext('2d').drawImage(v, 0, 0); q.push(c); stat(fs.length, q.length); busy = busy.then(async () => { const c = q[0]; try { const f = await readFrame(c, c.width, c.height, pv); f.t = Date.now(); fs.push(f); } catch (e) { err.push({ name: '화면', m: e.message }); } q.shift(); stat(fs.length, q.length, fs[fs.length - 1]); }); };
     const iv = setInterval(tick, 350); const done = new Promise(ok => { const fin = async () => { clearInterval(iv); end(); await busy; ok({ groups: merge(fs), frames: fs.length, text: '', err }); }; m.getVideoTracks()[0].addEventListener('ended', fin, { once: true }); done0 = fin; }); return { stop: () => done0(), done };
   }
   let done0 = null;

@@ -271,7 +271,7 @@
   const refresh = () => { calc(); save(); if (dlg.open && cur) open(cur, true); draw(); };
   const dl = (n, t) => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([t], { type: 'application/json' })); a.download = n; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000); };
 
-  const pick = (fn, a) => { const i = document.createElement('input'); i.type = 'file'; i.multiple = true; i.accept = a || 'image/*,video/*'; i.onchange = () => fn(i.files); i.click(); };
+  const pick = (fn, a) => { const i = document.createElement('input'); i.type = 'file'; i.multiple = true; i.accept = a || 'image/*,video/*'; i.hidden = true; i.onchange = () => { const f = [...i.files]; i.remove(); fn(f); }; i.oncancel = () => i.remove(); document.body.appendChild(i); i.click(); };
   async function clip() { try { const L = []; for (const it of await navigator.clipboard.read()) for (const t of it.types) if (/^image\//.test(t)) L.push(new File([await it.getType(t)], '붙여넣은 그림.png', { type: t })); if (!L.length) return toast('복사한 그림이 없습니다.'); feed(L); } catch (e) { toast('붙여넣기 권한이 없습니다. Ctrl+V를 눌러 보세요.'); } }
   const hasF = e => e.dataTransfer && [...e.dataTransfer.types].includes('Files');
   document.addEventListener('dragover', e => { if (hasF(e)) { e.preventDefault(); document.body.classList.add('dg'); } }); document.addEventListener('dragleave', e => { if (!e.relatedTarget) document.body.classList.remove('dg'); });
