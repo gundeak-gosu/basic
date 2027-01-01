@@ -13,6 +13,16 @@
   /* 분석기에서 뽑은 결과는 이 기기 안(IndexedDB)에만 보관 */
   const idb = (m, fn) => new Promise((res, rej) => { const q = indexedDB.open(KEY, 1); q.onupgradeneeded = () => q.result.createObjectStore('kv'); q.onerror = () => rej(q.error); q.onsuccess = () => { const t = q.result.transaction('kv', m), r = fn(t.objectStore('kv')); t.oncomplete = () => res(r.result); t.onerror = () => rej(t.error); }; });
 
+  /* 비밀번호로 잠근 내 자료(my.enc). 서버에는 암호문만 있고 이 브라우저 안에서만 풀린다. 형식: JSR1 + salt16 + iv12 + AES-256-GCM(gzip(JSON)) */
+  let vault = null, opened = false;
+  const lock = () => vault && !opened ? `<form class="card" id="vf"><h2 style="margin-top:0">내 자료 열기</h2><p class="sub">비밀번호를 넣으면 저장해 둔 성적, 분석 결과, 진학사 자료가 바로 나옵니다.</p><label>비밀번호<input id="vp" type="password" autocomplete="current-password" autocapitalize="none" spellcheck="false"></label><label class="chk"><input type="checkbox" id="vr" checked>이 기기에서는 다음부터 바로 열기</label><div class="acts"><button class="btn" type="submit">열기</button></div></form>` : '';
+  async function vaultKey(pw) { const k = await crypto.subtle.importKey('raw', new TextEncoder().encode(pw.toLowerCase().replace(/[\s-]/g, '')), 'PBKDF2', false, ['deriveKey']); return crypto.subtle.deriveKey({ name: 'PBKDF2', hash: 'SHA-256', salt: vault.slice(4, 20), iterations: 600000 }, k, { name: 'AES-GCM', length: 256 }, false, ['decrypt']); }
+  async function vaultOpen(key) { const z = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: vault.slice(20, 32) }, key, vault.slice(32)); return JSON.parse(await new Response(new Blob([z]).stream().pipeThrough(new DecompressionStream('gzip'))).text()); }
+  async function vaultFetch() { if (!/^https?:$/.test(location.protocol) || !window.crypto || !crypto.subtle) return; try { const r = await fetch('my.enc', { cache: 'no-cache' }); if (!r.ok) return; const b = new Uint8Array(await r.arrayBuffer()); if (String.fromCharCode(...b.slice(0, 4)) === 'JSR1') vault = b; } catch (e) { /* 오프라인이거나 파일이 없음 */ } }
+  /* 새로 올린 자료의 진학사 숫자가 먼저, 거기 없는 항목은 내가 적은 값을 유지 */
+  function adopt(q) { st.ver = q.ver; for (const id in q.jin || {}) st.jin[id] = Object.assign({}, st.jin[id], q.jin[id]); save(); return q; }
+  const keep = q => idb('readwrite', x => x.put({ pk: q.pk, score: q.score }, 'd')).catch(() => { /* 보관 실패해도 볼 수는 있음 */ });
+
   const TABS = [['rec', '추천 순위'], ['combo', '3장 조합'], ['watch', '관심·진학사'], ['carry', '수시이월'], ['score', '성적·파일'], ['why', '근거·한계']];
   function nav() { $('#nav').innerHTML = TABS.map(([k, n]) => `<button role="tab" data-tab="${k}" aria-selected="${st.tab === k}">${n}</button>`).join(''); }
   function flt() { const f = st.f; return { gun: f.gun, sido: f.sido ? [f.sido] : [], kind: f.kind ? [f.kind, '공통'] : [], min: +f.min || 1, q: f.q, noWomen: f.noWomen, noCaution: f.noCaution, noSpecial: true }; }
@@ -65,7 +75,7 @@
     return `<h2>관심 학과와 진학사 기록</h2><p class="sub">학과를 누르면 진학사 화면의 숫자를 넣을 수 있습니다. 넣는 즉시 확률과 순위가 바뀝니다.</p>
     ${L.length ? `<div class="list">${L.map((e, i) => row(e, i + 1)).join('')}</div>` : '<div class="card empty">아직 없습니다. 추천 순위에서 학과를 열고 ★ 관심을 누르세요.</div>'}
     <div class="card"><h3 style="margin-top:0">진학사 비중</h3><label class="sub">지금 ${Math.round(st.wJ * 100)}% — 모의지원자가 적은 초반에는 낮게, 접수 직전에는 높게 두세요.<input type="range" min="0" max="0.8" step="0.1" value="${st.wJ}" data-w style="width:100%"></label></div>
-    <div class="card"><h3 style="margin-top:0">백업</h3><p class="sub">기록은 이 기기의 브라우저에만 있습니다. 다른 기기로 옮기거나 지워질 때를 대비해 내려받아 두세요.</p><div class="acts"><button class="btn g" data-act="export">기록 내려받기</button><button class="btn g" data-act="import">기록 불러오기</button><button class="btn g" data-act="copy">관심 학과 글로 복사</button></div></div>`;
+    <div class="card"><h3 style="margin-top:0">백업</h3><p class="sub">기록은 이 기기의 브라우저에만 있습니다. 다른 기기로 옮기거나 지워질 때를 대비해 내려받아 두세요.</p><div class="acts"><button class="btn g" data-act="export">기록 내려받기</button><button class="btn g" data-act="import">기록 불러오기</button><button class="btn g" data-act="copy">관심 학과 글로 복사</button><button class="btn g" data-act="wipe">이 기기에서 모두 지우기</button></div></div>`;
   }
   function carry() {
     const q = (st.cq || '').trim(), all = rows.filter(o => o.gun === '수시이월'), t = o => (o.uni + ' ' + o.dep).toLowerCase(), L = q ? all.filter(o => q.toLowerCase().split(/\s+/).every(x => t(o).includes(x))) : all.filter(o => st.opens[o.id]);
@@ -78,7 +88,7 @@
   const CARRY = [['서울대', 45, 645655], ['연세대', 129, 645699], ['고려대', 114, 645698], ['중앙대', 53, 645694]];
 
   function scoreTab() {
-    return `<h2>성적과 분석기 파일</h2>${score && score.text ? `<div class="card"><b>현재 반영된 성적</b><p>${esc(score.text)}</p></div>` : ''}
+    return `${lock()}<h2>성적과 분석기 파일</h2>${score && score.text ? `<div class="card"><b>현재 반영된 성적</b><p>${esc(score.text)}</p></div>` : ''}
     <div class="card"><h3 style="margin-top:0">1. 고속성장분석기 파일 (.xlsb)</h3><p class="sub">본인이 인증해 쓰는 파일을 고르세요. 파일은 이 브라우저 안에서만 읽고 어디로도 보내지 않습니다. 15MB라 몇 초 걸리며 PC를 권합니다.${rows ? ' 성적을 바꿔 다시 계산할 때만 필요합니다.' : ''}</p><input type="file" id="xf" accept=".xlsb,.xlsx" aria-label="고속성장분석기 파일"></div>
     <div id="sf">${labels ? form() : ''}</div>`;
   }
@@ -153,6 +163,7 @@
     else if (d.act === 'parse') { const p = E.parsePaste($('#paste').value), n = Object.keys(p).length; if (!n) return toast('아는 항목을 찾지 못했습니다. 숫자를 직접 넣어 주세요.'); st.jin[cur] = Object.assign({}, st.jin[cur], p); refresh(); toast(n + '개 항목을 채웠습니다. 화면과 맞는지 확인하세요.'); }
     else if (d.act === 'jclear') { delete st.jin[cur]; refresh(); } else if (d.act === 'log') { const j = st.jin[cur]; if (!j) return toast('먼저 진학사 숫자를 넣어 주세요.'); (st.log[cur] = st.log[cur] || []).push({ d: today(), kan: j.kan, rank: j.rank, total: j.total, last: j.last, p: find(cur).p }); refresh(); toast('기록했습니다.'); }
     else if (d.act === 'export') dl('정시등록기_기록.json', JSON.stringify(st)); else if (d.act === 'import') { const i = document.createElement('input'); i.type = 'file'; i.accept = '.json'; i.onchange = async () => { try { const x = JSON.parse(await i.files[0].text()); if (!x || !x.f || !x.jin) throw 0; st = Object.assign({}, DEF, x); refresh(); toast('불러왔습니다.'); } catch (e) { toast('기록 파일이 아닙니다.'); } }; i.click(); }
+    else if (d.act === 'wipe') { if (confirm('이 기기에 저장된 성적, 분석 결과, 진학사 기록을 모두 지울까요?')) { localStorage.removeItem(KEY); idb('readwrite', x => x.clear()).catch(() => {}).then(() => location.reload()); } }
     else if (d.act === 'copy') { const t = Object.keys(st.fav).map(find).filter(Boolean).map(e => `${e.gun}군 ${e.o.uni} ${e.o.dep} ${e.seats}명 | ${e.cls} ${pc(e.p)} | 나 ${f1(e.o.mine)} 컷 ${f1(e.o.nMid)}`).join('\n'); if (!t) return toast('관심 학과가 없습니다.'); navigator.clipboard.writeText(t).then(() => toast('복사했습니다.'), () => toast('복사하지 못했습니다.')); }
   });
   document.addEventListener('change', e0 => {
@@ -167,10 +178,19 @@
   let nextSel = null; document.addEventListener('pointerdown', e => { const q = e.target.closest && e.target.closest('[data-j]'); nextSel = q ? sel(q) : null; }); document.addEventListener('keydown', e => { if (e.key === 'Tab' && e.target.dataset && e.target.dataset.j) { const a = [...dlg.querySelectorAll('[data-j]')], n = a[a.indexOf(e.target) + (e.shiftKey ? -1 : 1)]; nextSel = n ? sel(n) : null; } });
   const sel = q => `[data-j="${q.dataset.j}"]` + (q.dataset.i !== undefined ? `[data-i="${q.dataset.i}"]` : ''), ev0next = () => { const x = nextSel; nextSel = null; return x; };
 
-  (async function () {
-    const s = document.getElementById('seed'); let d = null; try { const q = await idb('readonly', x => x.get('d')); if (q && q.pk) d = q; } catch (e) { /* 첫 실행 */ }
-    if (s) { const q = JSON.parse(s.textContent); if (!d || !d.score || st.ver !== q.ver) { d = q; st.ver = q.ver; if (q.jin) st.jin = Object.assign({}, q.jin, st.jin); } }
+  async function boot() {
+    const s = document.getElementById('seed'); let d = null, k = null; try { const q = await idb('readonly', x => x.get('d')); if (q && q.pk) d = q; k = await idb('readonly', x => x.get('k')); } catch (e) { /* 첫 실행 */ }
+    if (s) { const q = JSON.parse(s.textContent); if (!d || !d.score || st.ver !== q.ver) d = adopt(q); }
+    else { await vaultFetch(); if (vault && k) try { const q = await vaultOpen(k); opened = true; if (!d || !d.score || st.ver !== q.ver) { d = adopt(q); await keep(q); } } catch (e) { /* 비밀번호가 바뀜: 다시 묻는다 */ } }
     if (d) { rows = E.unpack(d.pk); score = d.score; calc(); } draw();
-  })();
+  }
+  document.addEventListener('submit', async e => {
+    if (e.target.id !== 'vf') return; e.preventDefault(); const pw = $('#vp').value, rem = $('#vr').checked, btn = e.target.querySelector('button'); if (!pw) return toast('비밀번호를 넣어 주세요.');
+    if (!window.DecompressionStream) return toast('이 브라우저는 오래되어 열 수 없습니다. 크롬을 업데이트해 주세요.');
+    btn.disabled = true; btn.textContent = '여는 중…';
+    try { const key = await vaultKey(pw), q = adopt(await vaultOpen(key)); opened = true; rows = E.unpack(q.pk); score = q.score; if (rem) { await keep(q); await idb('readwrite', x => x.put(key, 'k')).catch(() => {}); } calc(); st.tab = 'rec'; save(); draw(); scrollTo(0, 0); }
+    catch (x) { btn.disabled = false; btn.textContent = '열기'; toast('비밀번호가 맞지 않습니다.'); }
+  });
+  boot();
   window.__jeongsi = { get ev() { return ev; }, get R() { return R; }, st };
 })();
