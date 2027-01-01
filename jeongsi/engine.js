@@ -137,6 +137,14 @@
     }
     return { list: out, base: inv(b), res: M.res.map(a => a.length), bt: K.bt, cs: CS };
   }
+  /* 검색식: 띄어쓰기 = 하나라도(OR), 쉼표나 & = 모두(AND), -단어 = 빼기. "충북대 충남대 & 기계" = (충북대 또는 충남대) 그리고 기계 */
+  function query(s, rows) {
+    const neg = [], G = String(s || '').toLowerCase().split(/[,，&＆]+/).map(g => g.split(/\s+/).filter(w => w && !(w[0] === '-' && (w.length > 1 && neg.push(w.slice(1)), true)))).filter(g => g.length);
+    const nick = o => String(o.tag || '').replace('★', ''), at = {}; /* '서울대'에 남서울대가 섞이지 않게: 그 말로 시작하는 대학이 있으면 그 대학만 */
+    for (const w of neg.concat(...G)) if (/대(학교?)?$/.test(w)) at[w] = (rows || []).some(o => o.uni.startsWith(w));
+    const fn = o => { const t = `${o.uni} ${o.dep} ${nick(o)} ${o.gun}군`.toLowerCase(), hit = w => at[w] ? o.uni.startsWith(w) : t.includes(w); return !neg.some(hit) && G.every(g => g.some(hit)); };
+    fn.and = G.length; fn.empty = !G.length && !neg.length; return fn;
+  }
   function passFilter(e, f) {
     const o = e.o; if (!f) return true;
     if (f.gun && f.gun.length && !f.gun.includes(e.gun)) return false;
@@ -146,7 +154,7 @@
     if (f.noWomen && /여자대학교|여대/.test(o.uni)) return false;
     if (f.noSpecial && isSpecial(o)) return false;
     if (f.noCaution && e.cau.length) return false;
-    if (f.q) { const t = (o.uni + ' ' + o.dep).toLowerCase(); const qs = f.q.toLowerCase().split(/[,\s]+/).filter(Boolean); const pos = qs.filter(x => x[0] !== '-'), neg = qs.filter(x => x[0] === '-' && x.length > 1).map(x => x.slice(1)); if (neg.some(x => t.includes(x))) return false; if (pos.length && !pos.some(x => t.includes(x))) return false; }
+    if (f.q && !(f.fq = f.fq || query(f.q, f.rows))(o)) return false;
     return true;
   }
   /* 도전 근거: 과거 합격선 3년 이상 자료 중 2번 이상 안쪽, 5개년 실측 25% 이상, 환산식을 한 번이라도 확인. 하나라도 없으면 '근거 약함' */
@@ -191,6 +199,6 @@
     o.last = g('최종\\s?합격?', '추가\\s?합격?', '추합'); o.cut = g('최종\\s?컷'); const k = /(\d)\s?칸/.exec(s); if (k) o.kan = +k[1];
     o.fill = many('충원율', '충원\\s?률'); o.comp = many('경쟁률'); for (const q in o) if (o[q] === undefined) delete o[q]; return o;
   }
-  const api = { COL, extract, pack, unpack, evaluate, rank, combos, backtest, jinhak, cutGap, cutShift, parsePaste, passFilter, isSpecial, isCollege, BINS, logit, inv, pKan };
+  const api = { COL, extract, pack, unpack, evaluate, rank, query, combos, backtest, jinhak, cutGap, cutShift, parsePaste, passFilter, isSpecial, isCollege, BINS, logit, inv, pKan };
   root.JSEngine = api; if (typeof module !== 'undefined') module.exports = api;
 })(typeof window !== 'undefined' ? window : globalThis);
