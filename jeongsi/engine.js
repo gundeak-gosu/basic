@@ -1,0 +1,167 @@
+/* 정시등록기 확률·순위 엔진 (화면과 무관한 순수 계산) */
+(function (root) {
+  'use strict';
+  const COL = ['uni', 'dep', 'verdict', 'score', 'mine', 'sHi', 'sMid', 'sLo', 'nHi', 'nMid', 'nLo', 'h', 'tag', 'gun', 'seats', 'sido', 'city', 'kind', 'su', 'sd', 'formula', 'parts', 'combo', 'need', 'pick', 'wpick', 'tam', 'ratio', 'eng'];
+  const n = v => typeof v === 'number' && isFinite(v) ? v : null;
+  const r = (v, d) => v === null ? null : +v.toFixed(d);
+  /* 분석기 결과 시트 → 학과 목록 */
+  function extract(book, isErr) {
+    const S = '전체기준분석결과', rows = []; const H = book.s[S].h;
+    for (let i = 5; i < H; i++) {
+      const g = c => { const v = book.get(S, i, c); return isErr(v) || v === undefined ? '' : v; };
+      if (!g(1)) continue;
+      rows.push({ uni: g(1), dep: g(2), verdict: g(3), score: r(n(g(6)), 3), mine: r(n(g(7)), 3), sHi: r(n(g(9)), 3), sMid: r(n(g(10)), 3), sLo: r(n(g(11)), 3), nHi: r(n(g(12)), 2), nMid: r(n(g(13)), 3), nLo: r(n(g(14)), 2), h: [15, 16, 17, 18, 19].map(c => r(n(g(c)), 2)), tag: g(25), gun: g(26), seats: n(g(27)) || 0, sido: g(28), city: g(29), kind: g(30), su: g(31), sd: g(32), formula: g(34), parts: g(36), combo: g(37), need: g(38), pick: g(39), wpick: g(40), tam: g(41), ratio: [45, 46, 47].map(c => r(n(g(c)), 4)), eng: [48, 49, 50, 51, 52].map(c => r(n(g(c)), 2)) });
+    }
+    return rows;
+  }
+  const pack = rows => rows.map(o => COL.map(k => o[k]));
+  const unpack = a => { const seen = {}; return a.map(x => { const o = {}; COL.forEach((k, j) => { o[k] = x[j]; }); let id = o.uni + '|' + o.dep + '|' + o.gun; if (seen[id]) id += '#' + (++seen[id]); else seen[id] = 1; o.id = id; return o; }); };
+
+  const logit = p => Math.log(p / (100 - p)), inv = x => 100 / (1 + Math.exp(-x));
+  const lg = p => Math.log(p / (1 - p)), sig = x => 1 / (1 + Math.exp(-x));
+  const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
+  function phi(z) { const t = 1 / (1 + .2316419 * Math.abs(z)), d = .3989423 * Math.exp(-z * z / 2); const p = d * t * (.3193815 + t * (-.3565638 + t * (1.781478 + t * (-1.821256 + t * 1.330274)))); return z > 0 ? 1 - p : p; }
+  const median = a => { const s = a.slice().sort((x, y) => x - y), m = s.length >> 1; return s.length ? s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2 : NaN; };
+  const bin = s => s < 3 ? 0 : s < 5 ? 1 : s < 10 ? 2 : s < 20 ? 3 : 4;
+  const BINS = ['1~2명', '3~4명', '5~9명', '10~19명', '20명+'];
+  const isSpecial = o => String(o.tag).startsWith('★');
+  const isCollege = o => /년제/.test(o.gun);
+  const ok = x => x !== null && x > 0 && x < 100;
+
+  /* 5개년 합격선으로 "예상이 얼마나 빗나가는가"를 모집인원별로 학습 */
+  function train(rows, upto) {
+    const main = rows.filter(o => '가나다'.includes(o.gun) && o.gun.length === 1 && !isSpecial(o));
+    const T = upto === undefined ? 5 : upto;
+    const X = main.map(o => o.h.slice().reverse().map(v => ok(v) ? logit(v) : NaN)); /* 2021→2025 */
+    const cum = [0, 0, 0, 0, 0];
+    for (let y = 1; y < 5; y++) cum[y] = cum[y - 1] + median(X.map(x => x[y] - x[y - 1]).filter(isFinite));
+    const Y = X.map(x => x.map((v, y) => v - cum[y]));
+    const pred = (y, t) => { const last = y[t - 1], p = y.slice(Math.max(0, t - 4), t - 1).filter(isFinite); return isFinite(last) ? p.length ? .6 * last + .4 * p.reduce((a, b) => a + b, 0) / p.length : last : NaN; };
+    const res = [[], [], [], [], []];
+    for (let t = 2; t < T; t++) main.forEach((o, i) => { const e = Y[i][t] - pred(Y[i], t); if (isFinite(e)) res[bin(o.seats)].push(e); });
+    res.forEach(a => a.sort((a, b) => a - b));
+    /* 마지막 해를 숨기고 맞혀보는 검증 */
+    return { main, Y, pred, res };
+  }
+  const tail = (a, x) => { let lo = 0, hi = a.length; while (lo < hi) { const m = (lo + hi) >> 1; if (a[m] < x) lo = m + 1; else hi = m; } return 1 - lo / a.length; };
+  const QS = [-1.28, -.52, 0, .52, 1.28];
+  function pHist(res, seats, margin, hasHist) {
+    let b = bin(seats); if (!hasHist) b = Math.max(0, b - 1);
+    const a = res[b]; if (!a || a.length < 20) return null;
+    let s = 0; for (const q of QS) s += tail(a, -margin + q * .12); return s / QS.length;
+  }
+  /* 2025학년도 결과를 가리고 예측 → 실제와 비교 */
+  function backtest(rows) {
+    const M = train(rows, 4), dec = Array.from({ length: 10 }, () => ({ n: 0, p: 0, a: 0 })); let br = 0, N = 0;
+    for (let i = 0; i < M.main.length; i++) { const o = M.main[i], act = M.Y[i][4], pr = M.pred(M.Y[i], 4); if (!isFinite(act) || !isFinite(pr)) continue;
+      for (let d = -1.2; d <= 1.2; d += .1) { const p = pHist(M.res, o.seats, d, true); if (p === null) continue; const y = act > pr - d ? 1 : 0, k = Math.min(9, Math.floor(p * 10)); dec[k].n++; dec[k].p += p; dec[k].a += y; br += (p - y) ** 2; N++; } }
+    return { brier: br / N, n: N, bins: dec.map(d => ({ n: d.n, p: d.p / d.n, a: d.a / d.n })) };
+  }
+
+  /* ── 진학사 계층 ── */
+  const KAN = [[1, .02], [2.5, .05], [3.5, .20], [4.5, .38], [5.5, .67], [6.5, .90], [7.5, .95], [8.5, .98], [9.9, .99]];
+  function pKan(k) { if (!(k > 0)) return null; if (k <= 1) return .02; for (let i = 1; i < KAN.length; i++) if (k <= KAN[i][0]) { const [a, p] = KAN[i - 1], [b, q] = KAN[i]; return sig(lg(p) + (lg(q) - lg(p)) * (k - a) / (b - a)); } return .99; }
+  /* j: {kan, kanIdx, kanN, rank, total, first, last, seats, fill:[3], comp:[3], cut, live} */
+  function jinhak(j, seats0) {
+    const o = { sig: [], notes: [] }; if (!j) return null; const seats = +j.seats || seats0;
+    if (+j.kan > 0) { o.kan = +j.kan + (+j.kanN > 0 && +j.kanIdx > 0 ? clamp((j.kanN - j.kanIdx) / j.kanN, 0, .99) : .5); o.pKan = pKan(o.kan); o.sig.push([o.pKan, 1]); }
+    const rk = +j.rank, f = (j.fill || []).map(Number).filter((x, i) => j.fill[i] !== '' && j.fill[i] !== null && isFinite(x)), c = (j.comp || []).map(Number).filter(x => x > 0);
+    if (rk > 0 && seats >= 1) {
+      o.k = +j.first > 0 ? clamp(seats / j.first, .5, 3) : 1; o.real = rk * o.k; o.needFill = Math.max(0, (o.real - seats) / seats * 100);
+      if (f.length) { const s = .28; o.pFill = f.reduce((a, x) => a + phi((Math.log(1 + x / 100) - Math.log(1 + o.needFill / 100)) / s), 0) / f.length; o.fillAvg = f.reduce((a, b) => a + b, 0) / f.length; o.sig.push([clamp(o.pFill, .02, .98), 1]); }
+      if (+j.last > 0) { o.mult = j.last / rk; o.pLast = clamp(phi(Math.log(o.mult) / .28), .02, .98); o.sig.push([o.pLast, 1]); }
+      if (+j.total > 0) { const fin = f.length ? seats * (1 + o.fillAvg / 100) : +j.last > 0 ? j.last * o.k : seats; o.limit = fin / (rk / j.total) / seats; /* 내 위치 비율이 유지될 때 버틸 수 있는 경쟁률 */ if (c.length) o.compAvg = c.reduce((a, b) => a + b, 0) / c.length; }
+      if (+j.live > 0 && o.limit) o.liveOk = +j.live <= o.limit - 2 ? 2 : +j.live <= o.limit ? 1 : 0;
+    }
+    if (o.sig.length) { let a = 0, w = 0; for (const [p, q] of o.sig) { a += lg(clamp(p, .02, .98)) * q; w += q; } o.p = sig(a / w); }
+    if (o.liveOk === 0 && o.p) { o.p = sig(lg(o.p) - .6); o.notes.push('실시간 경쟁률이 한계경쟁률을 넘음'); }
+    if (o.liveOk === 2 && o.p) o.p = sig(lg(o.p) + .3);
+    return o;
+  }
+
+  const CAUTION = [[/승선|해사|항해|기관시스템|해양경찰|해양플랜트운영/, '승선·해사 계열: 신체검사·의무승선/기숙 생활 여부를 요강에서 확인'], [/항공운항|비행/, '조종 계열: 신체검사 기준과 높은 비행교육비 확인'], [/간호|물리치료|임상병리|방사선|치위생|작업치료|응급구조/, '보건 계열: 적성·실습 여부 고려'], [/교육과$|교육학과|교육전공|교육과\(/, '사범 계열: 면접·교직 인적성 반영 여부 확인'], [/체육|무용|미술|디자인|음악|연기|영상|예술/, '실기·포트폴리오 반영 여부 확인'], [/야간/, '야간 과정']];
+  const caution = o => CAUTION.filter(c => c[0].test(o.dep)).map(c => c[1]);
+
+  /* 전체 평가. st: {opens:{id:{gun,seats}}, seats:{id:n}, jin:{id:{...}}, wJ, pref:{uni:±}} */
+  const memo = new WeakMap();
+  function learned(rows) { let m = memo.get(rows); if (!m) { m = { M: train(rows), bt: backtest(rows) }; m.cal = calibrator(m.bt); memo.set(rows, m); } return m; }
+  /* 검증에서 '예측보다 덜 붙은' 확률대는 실제 비율만큼 낮춘다(올려 주지는 않음) */
+  function calibrator(bt) { const P = [[0, 0]]; let last = 0; for (const b of bt.bins) { if (!(b.n > 50)) continue; last = Math.max(last, Math.min(b.a, b.p)); P.push([b.p, last]); } P.push([1, 1]); return p => { for (let i = 1; i < P.length; i++) if (p <= P[i][0]) { const [a, u] = P[i - 1], [b, v] = P[i]; return u + (v - u) * (p - a) / (b - a || 1); } return p; }; }
+  /* 계산식이 공식 자료와 맞는지 확인한 정도 */
+  const CHECK = { 한경국립대학교: 2, 한림대학교: 2, 안양대학교: 2, 순천향대학교: 2, 국립공주대학교: 2, 공주대학교: 2, 한국공학대학교: 2, 전북대학교: 2, 충남대학교: 2, 한국해양대학교: 1 };
+  function evaluate(rows, st) {
+    st = st || {}; const K = learned(rows), M = K.M, out = [];
+    const base = rows.filter(o => !isCollege(o) && !isSpecial(o) && ok(o.mine) && !/제외|오류/.test(o.verdict)).map(o => logit(o.mine));
+    const b = median(base);
+    for (const o of rows) {
+      let gun = o.gun, seats = o.seats, opened = false; const jn = st.jin && st.jin[o.id]; const op = st.opens && st.opens[o.id];
+      if (op && op.gun) { gun = op.gun; seats = +op.seats || 1; opened = true; }
+      const s1 = st.seats && +st.seats[o.id] || jn && +jn.seats || 0; let shift = 0;
+      if (s1 && !opened && s1 !== o.seats && o.seats >= 1) { shift = clamp(.15 * Math.log(s1 / o.seats), -.15, .2); seats = s1; }
+      if (!'가나다'.includes(gun) || gun.length !== 1) continue;
+      if (/제외|오류/.test(o.verdict) || !ok(o.mine) || o.score === null || o.sMid === null) continue;
+      if (!(o.sHi > o.sMid && o.sMid > o.sLo) || !ok(o.nMid)) continue;
+      const z = (o.score - o.sMid) / (o.score >= o.sMid ? o.sHi - o.sMid : o.sMid - o.sLo) * .8416, pa = phi(z + shift * 1.5);
+      const margin = logit(o.nMid) + shift - logit(o.mine), hist = o.h.filter(ok), hh = o.h.slice(0, 2).some(ok);
+      const pr = pHist(M.res, Math.max(1, seats), margin, hh); if (pr === null) continue; const pe = K.cal(pr);
+      let p0 = .35 * (pa < .5 ? pa * (.6 + .8 * pa) : pa) + .65 * pe;
+      p0 = clamp(p0, .005, .985);
+      let p = p0; const J = jinhak(jn, seats); const w = st.wJ === undefined ? .5 : st.wJ; if (J && J.p) p = sig((1 - w) * lg(p0) + w * lg(J.p));
+      const adv = b - logit(o.mine), vRaw = -logit(o.nMid), pref = st.pref && +st.pref[o.uni] || 0;
+      const wins = hist.filter(x => x >= o.mine).length;
+      const e = { o, id: o.id, gun, seats, opened, pa, pe, p0, p, J, adv, margin, v: vRaw - .5 * clamp(adv, -.5, 2) + pref * .15, vRaw, wins, hn: hist.length, cau: caution(o), chk: st.ok && st.ok[o.uni] ? 3 : CHECK[o.uni] === 2 && o.kind !== '자연' ? 0 : CHECK[o.uni] || 0 }; e.lean = e.chk < 2 && adv > .35;
+      const safe2 = J && J.p ? p >= .88 && J.p >= .8 : pe >= .9 && pa >= .62;
+      e.cls = p >= .85 && safe2 ? '안정' : p >= .45 ? '적정' : p >= .2 ? '도전' : '위험';
+      out.push(e);
+    }
+    return { list: out, base: inv(b), res: M.res.map(a => a.length), bt: K.bt };
+  }
+  function passFilter(e, f) {
+    const o = e.o; if (!f) return true;
+    if (f.gun && f.gun.length && !f.gun.includes(e.gun)) return false;
+    if (f.sido && f.sido.length && !f.sido.includes(o.sido)) return false;
+    if (f.kind && f.kind.length && !f.kind.includes(o.kind)) return false;
+    if (f.min && e.seats < f.min) return false;
+    if (f.noWomen && /여자대학교|여대/.test(o.uni)) return false;
+    if (f.noSpecial && isSpecial(o)) return false;
+    if (f.noCaution && e.cau.length) return false;
+    if (f.q) { const t = (o.uni + ' ' + o.dep).toLowerCase(); const qs = f.q.toLowerCase().split(/[,\s]+/).filter(Boolean); const pos = qs.filter(x => x[0] !== '-'), neg = qs.filter(x => x[0] === '-' && x.length > 1).map(x => x.slice(1)); if (neg.some(x => t.includes(x))) return false; if (pos.length && !pos.some(x => t.includes(x))) return false; }
+    return true;
+  }
+  /* 세 목록의 순위 */
+  function rank(ev, f) {
+    const L = ev.list.filter(e => passFilter(e, f)), S = L.filter(e => e.cls === '안정');
+    const top = S.map(e => e.v).sort((a, b) => b - a), v0 = top.length ? top[Math.min(9, top.length - 1)] : 0;
+    for (const e of L) { e.up = e.v - v0; e.snipe = e.p * Math.max(0, e.up + .1); e.fit = e.p * (e.v + 1); }
+    const by = k => (a, b) => b[k] - a[k] || b.p - a.p;
+    const schools = {}; for (const e of S) { const q = schools[e.o.uni] = schools[e.o.uni] || { uni: e.o.uni, adv: -9, list: [] }; q.adv = Math.max(q.adv, e.adv); q.list.push(e); }
+    const U = Object.values(schools); U.forEach(u => u.list.sort(by('vRaw'))); U.sort((a, b) => b.adv - a.adv);
+    return { dare: L.filter(e => e.cls === '도전' && e.up > 0).sort(by('snipe')), fit: L.filter(e => e.cls === '적정').sort(by('fit')), safe: S.sort(by('vRaw')), schools: U, all: L, v0 };
+  }
+  /* 가·나·다 3장 조합 */
+  function combos(L, opt) {
+    opt = Object.assign({ fail: 2, minSafe: .9, top: 5 }, opt); const g = { 가: [], 나: [], 다: [] };
+    for (const e of L) if (e.p >= .18) g[e.gun].push(e);
+    for (const k in g) { const a = g[k], pick = new Set(); const add = (fn, n) => a.slice().sort((x, y) => fn(y) - fn(x)).slice(0, n).forEach(e => pick.add(e)); add(e => e.p * (e.v + 1), 22); add(e => e.p >= opt.minSafe ? e.v + 9 : 0, 14); add(e => e.p * Math.max(0, e.up), 22); g[k] = [...pick]; }
+    const R = []; const A = g.가, B = g.나, C = g.다; if (!A.length) A.push(null); if (!B.length) B.push(null); if (!C.length) C.push(null);
+    for (const a of A) for (const b of B) for (const c of C) {
+      const t = [a, b, c].filter(Boolean).sort((x, y) => y.v - x.v); if (!t.length) continue; if (t.filter(e => e.lean).length > 1) continue; /* 계산식 미확인 대학에 몰빵 금지 */ let q = 1, E = 0; for (const e of t) { E += q * e.p * e.v; q *= 1 - e.p; } E -= q * opt.fail;
+      const mx = Math.max(...t.map(e => e.p)); if (opt.minSafe && mx < opt.minSafe) continue; if (opt.dare && !t.some(e => e.p < .5 && e.up > 0)) continue;
+      R.push({ t: [a, b, c], E, fail: q, all: 1 - q });
+    }
+    R.sort((x, y) => y.E - x.E); const out = [], used = {};
+    for (const r of R) { const ks = r.t.filter(Boolean).map(e => e.id); if (ks.filter(k => (used[k] || 0) >= 2).length || out.some(o => o.t.filter((e, i) => e && r.t[i] && e.id === r.t[i].id).length >= 2)) continue; ks.forEach(k => used[k] = (used[k] || 0) + 1); out.push(r); if (out.length >= opt.top) break; }
+    return out;
+  }
+  /* 진학사 화면 글자 붙여넣기 → 칸 채우기 (라벨을 찾아 바로 뒤 숫자를 읽음, 반드시 사람이 확인) */
+  function parsePaste(t) {
+    const s = t.replace(/,/g, '').replace(/[ \t ]+/g, ' '), o = {}; const g = (...L) => { for (const l of L) { const m = new RegExp(l + '[^\\d\\n]{0,14}\\n?[^\\d\\n]{0,8}(\\d+(?:\\.\\d+)?)').exec(s); if (m) return +m[1]; } return undefined; };
+    const many = (...L) => { for (const l of L) { const i = s.search(new RegExp(l)); if (i < 0) continue; const seg = s.slice(i, i + 160).replace(/20\d\d(?:학년도|년)?/g, ' '); const m = seg.match(/\d+(?:\.\d+)?/g); if (m) return m.slice(0, 3).map(Number); } return undefined; };
+    o.seats = g('최종\\s?모집\\s?인원', '모집\\s?인원', '모집\\s?정원'); o.total = g('분석\\s?대상자?', '모의\\s?지원자?\\s?수?', '전체\\s?지원자?', '지원자\\s?수');
+    o.rank = g('나의\\s?(?:등수|석차|순위)', '내\\s?(?:등수|석차|순위)', '지원자\\s?중\\s?(?:나의\\s?)?(?:등수|석차)', '석차'); o.first = g('최초\\s?합격?');
+    o.last = g('최종\\s?합격?', '추가\\s?합격?', '추합'); const k = /(\d)\s?칸/.exec(s); if (k) o.kan = +k[1];
+    o.fill = many('충원율', '충원\\s?률'); o.comp = many('경쟁률'); for (const q in o) if (o[q] === undefined) delete o[q]; return o;
+  }
+  const api = { COL, extract, pack, unpack, evaluate, rank, combos, backtest, jinhak, parsePaste, passFilter, isSpecial, isCollege, BINS, logit, inv, pKan };
+  root.JSEngine = api; if (typeof module !== 'undefined') module.exports = api;
+})(typeof window !== 'undefined' ? window : globalThis);
