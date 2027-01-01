@@ -61,10 +61,12 @@
   /* ── 진학사 계층 ── */
   const KAN = [[1, .02], [2.5, .05], [3.5, .20], [4.5, .38], [5.5, .67], [6.5, .90], [7.5, .95], [8.5, .98], [9.9, .99]];
   function pKan(k) { if (!(k > 0)) return null; if (k <= 1) return .02; for (let i = 1; i < KAN.length; i++) if (k <= KAN[i][0]) { const [a, p] = KAN[i - 1], [b, q] = KAN[i]; return sig(lg(p) + (lg(q) - lg(p)) * (k - a) / (b - a)); } return .99; }
+  /* 대학별 칸수 합격률 [올해-1, -2, -3]: 최근 해를 두 배로 본 평균 */
+  function krAvg(kr, k) { const a = kr && (kr[k] || k > 7 && kr[7]); if (!a) return null; let s = 0, w = 0; a.forEach((x, i) => { if (x !== null && isFinite(x)) { const q = i ? 1 : 2; s += x * q; w += q; } }); return w ? s / w / 100 : null; }
   /* j: {kan, kanIdx, kanN, rank, total, first, last, seats, fill:[3], comp:[3], cut, live} */
-  function jinhak(j, seats0) {
+  function jinhak(j, seats0, kr, dcut) {
     const o = { sig: [], notes: [] }; if (!j) return null; const seats = +j.seats || seats0;
-    if (+j.kan > 0) { o.kan = +j.kan + (+j.kanN > 0 && +j.kanIdx > 0 ? clamp((j.kanN - j.kanIdx) / j.kanN, 0, .99) : .5); o.pKan = pKan(o.kan); o.sig.push([o.pKan, 1]); }
+    if (+j.kan > 0) { o.kan = +j.kan + (+j.kanN > 0 && +j.kanIdx > 0 ? clamp((j.kanN - j.kanIdx) / j.kanN, 0, .99) : .5); o.pKan = pKan(o.kan); const q = krAvg(kr, +j.kan); if (q !== null) { /* 이 대학의 실제 3개년 칸수 합격률 쪽으로 60% 옮긴다 */ o.kr = q; o.pKan = sig(lg(o.pKan) + .6 * (lg(clamp(q, .02, .98)) - lg(pKan(Math.floor(+j.kan) + .5)))); } o.sig.push([o.pKan, 1]); }
     const rk = +j.rank, f = (j.fill || []).map(Number).filter((x, i) => j.fill[i] !== '' && j.fill[i] !== null && isFinite(x)), c = (j.comp || []).map(Number).filter(x => x > 0);
     if (rk > 0 && seats >= 1) {
       o.k = +j.first > 0 ? clamp(seats / j.first, .5, 3) : 1; o.real = rk * o.k; o.needFill = Math.max(0, (o.real - seats) / seats * 100);
@@ -73,6 +75,8 @@
       if (+j.total > 0) { const fin = f.length ? seats * (1 + o.fillAvg / 100) : +j.last > 0 ? j.last * o.k : seats; o.limit = fin / (rk / j.total) / seats; /* 내 위치 비율이 유지될 때 버틸 수 있는 경쟁률 */ if (c.length) o.compAvg = c.reduce((a, b) => a + b, 0) / c.length; }
       if (+j.live > 0 && o.limit) o.liveOk = +j.live <= o.limit - 2 ? 2 : +j.live <= o.limit ? 1 : 0;
     }
+    /* 진학사 최종컷과 내 점수의 거리(등수 기준): 컷 바로 아래면 절반이 안 된다 */
+    if (dcut !== null && dcut !== undefined) { let t = 0; if (j.tr && j.tr.length > 3) { const b = j.tr, n = b.length - 1; t = b[n][1] > b[n - 3][1] ? .08 : 0; } o.pCut = clamp(phi((dcut - t) / .25), .02, .98); o.sig.push([o.pCut, 1]); }
     if (o.sig.length) { let a = 0, w = 0; for (const [p, q] of o.sig) { a += lg(clamp(p, .02, .98)) * q; w += q; } o.p = sig(a / w); }
     if (o.liveOk === 0 && o.p) { o.p = sig(lg(o.p) - .6); o.notes.push('실시간 경쟁률이 한계경쟁률을 넘음'); }
     if (o.liveOk === 2 && o.p) o.p = sig(lg(o.p) + .3);
@@ -87,6 +91,8 @@
     for (let i = 1; i < P.length; i++) if (cut >= P[i - 1][0] && cut <= P[i][0]) { const [a, x] = P[i - 1], [b, y] = P[i], t = b > a ? (cut - a) / (b - a) : 1; return logit(o.nMid) - (logit(x) + t * (logit(y) - logit(x))); }
     return null;
   }
+  /* 진학사 컷에서 내 점수까지의 거리(로짓). +면 내가 안쪽. 분석기 점수표 밖이면 점수 차의 부호만 본다 */
+  function cutDist(o, cut) { const g = cutGap(o, cut); if (g === null || !ok(o.mine)) return null; return logit(o.nMid) - g - logit(o.mine); }
   /* 입력한 학과 3곳 이상에서 공통으로 높으면 전체 합격선을 올려 잡는다. 표본이 적으므로 n/(n+3)만큼만 반영하고, 확률을 올려 주지는 않는다 */
   function cutShift(rows, jin) {
     const gaps = []; for (const o of rows) { const j = jin && jin[o.id]; if (j && +j.cut > 0) { const d = cutGap(o, +j.cut); if (d !== null) gaps.push({ id: o.id, d }); } }
@@ -102,12 +108,12 @@
   function learned(rows) { let m = memo.get(rows); if (!m) { m = { M: train(rows), bt: backtest(rows) }; m.cal = calibrator(m.bt); memo.set(rows, m); } return m; }
   /* 검증에서 '예측보다 덜 붙은' 확률대는 실제 비율만큼 낮춘다(올려 주지는 않음) */
   function calibrator(bt) { const P = [[0, 0]]; let last = 0; for (const b of bt.bins) { if (!(b.n > 50)) continue; last = Math.max(last, Math.min(b.a, b.p)); P.push([b.p, last]); } P.push([1, 1]); return p => { for (let i = 1; i < P.length; i++) if (p <= P[i][0]) { const [a, u] = P[i - 1], [b, v] = P[i]; return u + (v - u) * (p - a) / (b - a || 1); } return p; }; }
-  /* 계산식이 공식 자료와 맞는지 확인한 정도 */
-  const CHECK = { 한경국립대학교: 2, 한림대학교: 2, 안양대학교: 2, 순천향대학교: 2, 국립공주대학교: 2, 공주대학교: 2, 한국공학대학교: 2, 전북대학교: 2, 충남대학교: 2, 한국해양대학교: 1 };
+  /* 환산식 대조 결과. st.chk['대학|식'] = [등급, 설명]. 3 진학사 환산점수와 일치, 2 모집요강과 일치, 1 기사·작년 요강으로만 확인, 0 확인 못 함 */
   function evaluate(rows, st) {
     st = st || {}; const K = learned(rows), M = K.M, out = [], CS = cutShift(rows, st.jin);
     const base = rows.filter(o => !isCollege(o) && !isSpecial(o) && ok(o.mine) && !/제외|오류/.test(o.verdict)).map(o => logit(o.mine));
-    const b = median(base);
+    const b = median(base), seen = {}, fk = o => o.uni + '|' + o.formula; /* 진학사가 보여 준 내 환산점수와 같으면 그 식은 실전에서 확인된 것 */
+    for (const o of rows) { const j = st.jin && st.jin[o.id]; if (j && +j.sc > 0 && o.score) { const same = Math.abs(j.sc - o.score) < .03; if (same || seen[fk(o)] === undefined) seen[fk(o)] = same; } }
     for (const o of rows) {
       let gun = o.gun, seats = o.seats, opened = false; const jn = st.jin && st.jin[o.id]; const op = st.opens && st.opens[o.id];
       if (op && op.gun) { gun = op.gun; seats = +op.seats || 1; opened = true; }
@@ -121,11 +127,11 @@
       const pr = pHist(M.res, Math.max(1, seats), margin, hh); if (pr === null) continue; const pe = K.cal(pr);
       let p0 = .35 * (pa < .5 ? pa * (.6 + .8 * pa) : pa) + .65 * pe;
       p0 = clamp(p0, .005, .985);
-      let p = p0; const J = jinhak(jn, seats); const w = st.wJ === undefined ? .5 : st.wJ; if (J && J.p) p = sig((1 - w) * lg(p0) + w * lg(J.p));
+      let p = p0; const J = jinhak(jn, seats, st.kr && st.kr[o.uni], jn && +jn.cut > 0 ? cutDist(o, +jn.cut) : null); const w = st.wJ === undefined ? .5 : st.wJ; if (J && J.p) { const q = J.p < p0 ? Math.min(.85, w + .2) : w; /* 둘이 다르면 낮은 쪽을 더 믿는다 */ p = sig((1 - q) * lg(p0) + q * lg(J.p)); }
       const adv = b - logit(o.mine), vRaw = -logit(o.nMid), pref = st.pref && +st.pref[o.uni] || 0;
       const wins = hist.filter(x => x >= o.mine).length;
-      const e = { o, id: o.id, gun, seats, opened, pa, pe, p0, p, J, adv, margin, v: vRaw - .5 * clamp(adv, -.5, 2) + pref * .15, vRaw, wins, hn: hist.length, cau: caution(o), chk: st.ok && st.ok[o.uni] ? 3 : CHECK[o.uni] === 2 && o.kind !== '자연' ? 0 : CHECK[o.uni] || 0 }; e.lean = e.chk < 2 && adv > .35;
-      const safe2 = J && J.p ? p >= .88 && J.p >= .8 : pe >= .9 && pa >= .62;
+      const e = { o, id: o.id, gun, seats, opened, pa, pe, p0, p, J, adv, margin, v: vRaw - .5 * clamp(adv, -.5, 2) + pref * .15, vRaw, wins, hn: hist.length, cau: caution(o), chk: 0, note: '', high: adv > .35 }; const ck = st.chk && st.chk[fk(o)]; if (ck) { e.chk = ck[0]; e.note = ck[1] || ''; e.hak = !!ck[2]; } if (seen[fk(o)]) e.chk = 3; e.diff = seen[fk(o)] === false; e.lean = e.chk < 1 && e.high; if (e.lean && !(J && J.p)) p = e.p = sig(lg(p) - .25); /* 확인 못 한 유리함은 조금 깎는다 */
+      const safe2 = J && J.p ? J.p >= .85 : pe >= .9 && pa >= .62;
       e.cls = p >= .85 && safe2 ? '안정' : p >= .45 ? '적정' : p >= .2 ? '도전' : '위험';
       out.push(e);
     }
@@ -149,14 +155,15 @@
     const top = S.map(e => e.v).sort((a, b) => b - a), v0 = top.length ? top[Math.min(9, top.length - 1)] : 0;
     for (const e of L) { e.up = e.v - v0; e.snipe = e.p * Math.max(0, e.up + .1); e.fit = e.p * (e.v + 1); }
     const by = k => (a, b) => b[k] - a[k] || b.p - a.p;
-    const schools = {}; for (const e of S) { const q = schools[e.o.uni] = schools[e.o.uni] || { uni: e.o.uni, adv: -9, list: [] }; q.adv = Math.max(q.adv, e.adv); q.list.push(e); }
-    const U = Object.values(schools); U.forEach(u => u.list.sort(by('vRaw'))); U.sort((a, b) => b.adv - a.adv);
+    /* 대학마다 학과군별 식이 다르므로 대학×식으로 묶고, 갈 만한 학과(20% 이상)가 있는 곳만 유리한 순서로 */
+    const G = {}; for (const e of L) { const k = e.o.uni + '|' + e.o.formula, q = G[k] = G[k] || { key: k, uni: e.o.uni, adv: e.adv, mine: e.o.mine, chk: e.chk, list: [], n: { 안정: 0, 적정: 0, 도전: 0, 위험: 0 } }; q.n[e.cls]++; if (e.cls !== '위험') q.list.push(e); }
+    const U = Object.values(G).filter(u => u.list.length); U.forEach(u => u.list.sort(by('vRaw'))); U.sort((a, b) => b.adv - a.adv);
     return { dare: L.filter(e => e.cls === '도전' && e.up > 0).sort(by('snipe')), fit: L.filter(e => e.cls === '적정').sort(by('fit')), safe: S.sort(by('vRaw')), schools: U, all: L, v0 };
   }
   /* 가·나·다 3장 조합 */
   function combos(L, opt) {
     opt = Object.assign({ fail: 2, minSafe: .9, top: 5 }, opt); const g = { 가: [], 나: [], 다: [] };
-    for (const e of L) if (e.p >= .18) g[e.gun].push(e);
+    for (const e of L) if (e.p >= .18 && !e.hak) g[e.gun].push(e); /* 내신이 섞이는데 분석기 점수에 실제 내신이 없는 곳은 조합에서 뺀다 */
     for (const k in g) { const a = g[k], pick = new Set(); const add = (fn, n) => a.slice().sort((x, y) => fn(y) - fn(x)).slice(0, n).forEach(e => pick.add(e)); add(e => e.p * (e.v + 1), 22); add(e => e.p >= opt.minSafe ? e.v + 9 : 0, 14); add(e => e.p * Math.max(0, e.up), 22); g[k] = [...pick]; }
     const R = []; const A = g.가, B = g.나, C = g.다; if (!A.length) A.push(null); if (!B.length) B.push(null); if (!C.length) C.push(null);
     for (const a of A) for (const b of B) for (const c of C) {
