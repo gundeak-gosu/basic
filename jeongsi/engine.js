@@ -130,7 +130,7 @@
       let p = p0; const J = jinhak(jn, seats, st.kr && st.kr[o.uni], jn && +jn.cut > 0 ? cutDist(o, +jn.cut) : null); const w = st.wJ === undefined ? .5 : st.wJ; if (J && J.p) { const q = J.p < p0 ? Math.min(.85, w + .2) : w; /* 둘이 다르면 낮은 쪽을 더 믿는다 */ p = sig((1 - q) * lg(p0) + q * lg(J.p)); }
       const adv = b - logit(o.mine), vRaw = -logit(o.nMid), pref = st.pref && +st.pref[o.uni] || 0;
       const wins = hist.filter(x => x >= o.mine).length;
-      const e = { o, id: o.id, gun, seats, opened, pa, pe, p0, p, J, adv, margin, v: vRaw - .5 * clamp(adv, -.5, 2) + pref * .15, vRaw, wins, hn: hist.length, cau: caution(o), chk: 0, note: '', high: adv > .35 }; const ck = st.chk && st.chk[fk(o)]; if (ck) { e.chk = ck[0]; e.note = ck[1] || ''; e.hak = !!ck[2]; } if (seen[fk(o)]) e.chk = 3; e.diff = seen[fk(o)] === false; e.lean = e.chk < 1 && e.high; if (e.lean && !(J && J.p)) p = e.p = sig(lg(p) - .25); /* 확인 못 한 유리함은 조금 깎는다 */
+      const e = { o, id: o.id, gun, seats, opened, pa, pe, p0, p, J, adv, margin, v: vRaw - .5 * clamp(adv, -.5, 2) + pref * .15, vRaw, wins, hn: hist.length, cau: caution(o), chk: 0, note: '', high: adv > .35 }; const ck = st.chk && st.chk[fk(o)]; if (ck) { e.chk = ck[0]; e.note = ck[1] || ''; e.hak = ck[2] === 1; e.bad = ck[2] === 2; if (e.bad && !seen[fk(o)]) e.high = false; } if (seen[fk(o)]) e.chk = 3; e.diff = seen[fk(o)] === false; e.lean = e.chk < 1 && (e.high || e.bad); if (e.lean && !(J && J.p)) p = e.p = sig(lg(p) - (e.bad ? .8 : .25)); /* 확인 못 한 유리함은 조금 깎는다 */
       const safe2 = J && J.p ? J.p >= .85 : pe >= .9 && pa >= .62;
       e.cls = p >= .85 && safe2 ? '안정' : p >= .45 ? '적정' : p >= .2 ? '도전' : '위험';
       out.push(e);
@@ -157,13 +157,13 @@
     const by = k => (a, b) => b[k] - a[k] || b.p - a.p;
     /* 대학마다 학과군별 식이 다르므로 대학×식으로 묶고, 갈 만한 학과(20% 이상)가 있는 곳만 유리한 순서로 */
     const G = {}; for (const e of L) { const k = e.o.uni + '|' + e.o.formula, q = G[k] = G[k] || { key: k, uni: e.o.uni, adv: e.adv, mine: e.o.mine, chk: e.chk, list: [], n: { 안정: 0, 적정: 0, 도전: 0, 위험: 0 } }; q.n[e.cls]++; if (e.cls !== '위험') q.list.push(e); }
-    const U = Object.values(G).filter(u => u.list.length); U.forEach(u => u.list.sort(by('vRaw'))); U.sort((a, b) => b.adv - a.adv);
+    const U = Object.values(G).filter(u => u.list.length && !u.list[0].bad); U.forEach(u => u.list.sort(by('vRaw'))); U.sort((a, b) => b.adv - a.adv);
     return { dare: L.filter(e => e.cls === '도전' && e.up > 0).sort(by('snipe')), fit: L.filter(e => e.cls === '적정').sort(by('fit')), safe: S.sort(by('vRaw')), schools: U, all: L, v0 };
   }
   /* 가·나·다 3장 조합 */
   function combos(L, opt) {
     opt = Object.assign({ fail: 2, minSafe: .9, top: 5 }, opt); const g = { 가: [], 나: [], 다: [] };
-    for (const e of L) if (e.p >= .18 && !e.hak) g[e.gun].push(e); /* 내신이 섞이는데 분석기 점수에 실제 내신이 없는 곳은 조합에서 뺀다 */
+    for (const e of L) if (e.p >= .18 && !e.hak && !e.bad) g[e.gun].push(e); /* 내신이 섞이는데 분석기 점수에 실제 내신이 없는 곳은 조합에서 뺀다 */
     for (const k in g) { const a = g[k], pick = new Set(); const add = (fn, n) => a.slice().sort((x, y) => fn(y) - fn(x)).slice(0, n).forEach(e => pick.add(e)); add(e => e.p * (e.v + 1), 22); add(e => e.p >= opt.minSafe ? e.v + 9 : 0, 14); add(e => e.p * Math.max(0, e.up), 22); g[k] = [...pick]; }
     const R = []; const A = g.가, B = g.나, C = g.다; if (!A.length) A.push(null); if (!B.length) B.push(null); if (!C.length) C.push(null);
     for (const a of A) for (const b of B) for (const c of C) {
