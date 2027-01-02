@@ -216,7 +216,7 @@
       let at = 0, why = null; const ref = [];
       for (const open of [viaPlayer, viaCodec, viaCopy]) {
         try {
-          for await (const [v, w, h, t, D] of open(file, at, ctl)) { const s = tallPic(v, w, h); at = t; stat && stat(t / D); let n = 0; for (const r of ref) { n += seen(r, s); if (n > 1) break; } if (n < 2) { /* 같은 내용을 서로 다른 장면에서 두 번은 읽어야 잘못 읽은 숫자를 걸러 낸다 */ ref.unshift(s); ref.length = Math.min(3, ref.length); yield [v, w, h]; } at = t + gap(D); }
+          for await (const [v, w, h, t, D] of open(file, at, ctl)) { let c = v; if (v.tagName === 'VIDEO') { /* 한 번만 꺼내 복사본으로 읽는다. 읽는 도중에 막히는 일이 없다 */ c = canvas(w, h); c.getContext('2d', { willReadFrequently: true }).drawImage(v, 0, 0, w, h); } const s = tallPic(c, w, h); at = t; stat && stat(t / D); let n = 0; for (const r of ref) { n += seen(r, s); if (n > 1) break; } if (n < 2) { /* 같은 내용을 서로 다른 장면에서 두 번은 읽어야 잘못 읽은 숫자를 걸러 낸다 */ ref.unshift(s); ref.length = Math.min(3, ref.length); yield [c, w, h]; } at = t + gap(D); }
           return;
         } catch (e) { root.console && console.warn('동영상', open.name, at, e.message); if (!why) why = e; if (ctl && ctl.stop) return; }
       }
@@ -241,6 +241,8 @@
     if (g.mine.length) { j.rank = mode(g.mine.map(m => m.r)); j.kan = mode(g.mine.map(m => m.kan)); j.sc = mode(g.mine.map(m => m.sc)); }
     if (g.sum.length) { const v = k => mode(g.sum.map(q => q[k])), r = mode(g.mine.map(m => m.r).concat(g.sum.map(q => q.r))); j.rank = r; j.total = v('total'); if (v('last')) j.last = v('last'); if (!j.sc) j.sc = v('sc'); }
     const R = {}; for (const r in g.rows) R[r] = { kan: mode(g.rows[r].map(x => x.kan)), zone: mode(g.rows[r].map(x => x.zone)), sc: mode(g.rows[r].map(x => x.sc)) };
+    /* 칸수는 등수가 내려갈수록 낮아지기만 한다. 못 읽은 줄의 위아래가 같은 칸이면 그 줄도 같은 칸 */
+    { const at = k => +k === +j.rank ? +j.kan || null : R[k] && R[k].kan, L = Object.keys(R).map(Number).concat(+j.rank || []).sort((a, b) => a - b); for (const r in R) if (!R[r].kan) { const a = L.filter(k => k < +r && at(k)).pop(), b = L.find(k => k > +r && at(k)); if (a && b && +at(a) === +at(b)) R[r].kan = at(a); } }
     /* 배경색이 바뀌는 등수 = 최초합·최종합 끝 */
     const ks = Object.keys(R).map(Number).sort((a, b) => a - b), edge = z => { let v = null; for (const k of ks) if (R[k].zone === z && R[k + 1] && R[k + 1].zone !== z && (z !== 'first' || R[k + 1].zone !== 'me')) v = k; return v; };
     const f = edge('first'), l = edge('add'); if (f) j.first = f; if (l) { j.last = l; if (R[l].sc) j.cut = R[l].sc; }
