@@ -164,6 +164,7 @@
     const nick = o => String(o.tag || '').replace('★', ''), at = {}; /* '서울대'에 남서울대가 섞이지 않게: 그 말로 시작하는 대학이 있으면 그 대학만 */
     for (const w of neg.concat(...G)) if (/대(학교?)?$/.test(w)) at[w] = (rows || []).some(o => o.uni.startsWith(w));
     const fn = o => { const t = `${o.uni} ${o.dep} ${nick(o)} ${o.gun}군`.toLowerCase(), hit = w => at[w] ? o.uni.startsWith(w) : t.includes(w); return !neg.some(hit) && G.every(g => g.some(hit)); };
+    fn.hits = o => { const t = `${o.uni} ${o.dep} ${nick(o)} ${o.gun}군`.toLowerCase(); return G.reduce((n, g) => n + g.filter(w => at[w] ? o.uni.startsWith(w) : t.includes(w)).length, 0); }; /* 친 말이 몇 개나 들어갔나 */
     fn.and = G.length; fn.empty = !G.length && !neg.length; return fn;
   }
   function passFilter(e, f) {
@@ -183,17 +184,19 @@
     const no = []; if (e.hn < 3) no.push(e.hn ? `과거 합격선 자료가 ${e.hn}년뿐` : '과거 합격선 자료 없음'); else if (e.wins < 2) no.push(`자료 있는 ${e.hn}년 중 ${e.wins}번만 합격선 안`);
     if (e.pe < .25) no.push(`과거 기준 확률 ${Math.round(e.pe * 100)}%`); if (e.hak) no.push('내신 포함'); if (e.bad || e.chk < 1) no.push('환산식 미확인'); return no;
   }
-  /* 세 목록의 순위 */
-  function rank(ev, f) {
+  /* 세 목록의 순위. skip(e): 사용자가 뺀 학과. 안 쓸 곳이 '안정 학과의 합격선' 기준을 올리지 않게 한다 */
+  const LOW = '안정 학과보다 합격선이 높지 않음';
+  function rank(ev, f, skip) {
     const L = ev.list.filter(e => passFilter(e, f)), S = L.filter(e => e.cls === '안정');
-    const top = S.map(e => e.v).sort((a, b) => b - a), v0 = top.length ? top[Math.min(9, top.length - 1)] : 0;
-    for (const e of L) { e.up = e.v - v0; e.snipe = e.p * Math.max(0, e.up + .1); e.fit = e.p * (e.v + 1); e.no = ground(e); }
+    const top = (skip ? S.filter(e => !skip(e)) : S).map(e => e.v).sort((a, b) => b - a), v0 = top.length ? top[Math.min(9, top.length - 1)] : 0;
+    for (const e of L) { e.up = e.v - v0; e.snipe = e.p * Math.max(0, e.up + .1); e.fit = e.p * (e.v + 1); e.no = ground(e); if (e.cls === '도전' && e.up <= 0) e.no.push(LOW); }
     const by = k => (a, b) => b[k] - a[k] || b.p - a.p;
     /* 대학마다 학과군별 식이 다르므로 대학×식으로 묶고, 갈 만한 학과(20% 이상)가 있는 곳만 유리한 순서로 */
     const G = {}; for (const e of L) { const k = e.o.uni + '|' + e.o.formula, q = G[k] = G[k] || { key: k, uni: e.o.uni, adv: e.adv, mine: e.o.mine, chk: e.chk, list: [], n: { 안정: 0, 적정: 0, 도전: 0, 위험: 0 } }; q.n[e.cls]++; if (e.cls !== '위험') q.list.push(e); }
     const U = Object.values(G).filter(u => u.list.length && !u.list[0].bad); U.forEach(u => u.list.sort(by('vRaw'))); U.sort((a, b) => b.adv - a.adv);
+    /* 도전 학과는 빠짐없이 snipe나 weak 중 한 곳에 들어간다 */
     /* 진학사 때문에 20% 아래로 내려간 2~3칸 학과는 지우지 않고 낮은 확률 그대로 보여 준다 */
-    const dare = L.filter(e => e.up > 0 && (e.cls === '도전' || e.cls === '위험' && e.J && e.J.p && e.p0 >= .2 && e.p >= .05)).sort(by('snipe'));
+    const dare = L.filter(e => (e.cls === '도전' || e.up > 0 && e.cls === '위험' && e.J && e.J.p && e.p0 >= .2 && e.p >= .05)).sort(by('snipe'));
     return { dare, snipe: dare.filter(e => !e.no.length), weak: dare.filter(e => e.no.length), fit: L.filter(e => e.cls === '적정').sort(by('fit')), safe: S.sort(by('vRaw')), schools: U, all: L, v0 };
   }
   /* 가·나·다 3장 조합 */
