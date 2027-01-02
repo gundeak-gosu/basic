@@ -40,6 +40,8 @@
     function w0(j) { T.push(A.slice(at, j)); at = j; } T.push(A.slice(at)); return { T: T.filter(t => t.length), apart };
   }
   /* 화면에 쓰는 이름: 서울대, 숙명여대, 서울과기대, 한국외대(글로벌) */
-  const disp = u => u.replace('여자대학교', '여대').replace('과학기술대학교', '과기대').replace('외국어대학교', '외대').replace('대학교', '대');
+  /* 캠퍼스가 나뉜 대학의 본교에는 지역을 붙여 분교와 헷갈리지 않게 한다 */
+  const HOME = { 경북: '대구', 강원: '춘천', 전남: '광주', 부산: '부산', 창원: '창원', 단국: '죽전', 건국: '서울', 고려: '서울', 연세: '서울', 한양: '서울', 동국: '서울', 홍익: '서울', 상명: '서울', 명지: '서울', 중앙: '서울', 한국외국어: '서울' };
+  const disp = u => u.replace('여자대학교', '여대').replace('과학기술대학교', '과기대').replace('외국어대학교', '외대').replace('대학교', '대') + (HOME[short(u)] ? '(' + HOME[short(u)] + ')' : '');
   root.JSPyr = { build, score, short, disp }; if (typeof module !== 'undefined') module.exports = root.JSPyr;
 })(typeof window !== 'undefined' ? window : globalThis);

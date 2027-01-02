@@ -230,7 +230,7 @@
   const pyBtn = e => `<button class="lk" data-id="${esc(e.id)}">${esc(JSPyr.disp(e.o.uni))} ${esc(e.o.dep)}</button> <span class="c${e.cls}">${pc(e.p)}</span>`;
   function pyOne(P, M) {
     if (!pyU) return ''; const i = P.T.findIndex(t => t.some(x => x.uni === pyU)); if (i < 0) return ''; const x = P.T[i].find(x => x.uni === pyU), L = M[pyU] || [], n = v => Math.round(v);
-    return `<div class="card" id="pu"><h3 class="t0">${esc(pyU)} <span class="sub">${i + 1}층 · ${x.v.toFixed(0)}점</span></h3><p class="sub">통용 묶음 ${n(x.g)} · 평판 ${n(x.p)} · 브랜드 ${n(x.b)} · 대학평가 ${n(x.ev)} · 합격선 ${n(x.s)} (각 100점 만점)</p>${L.length ? `<p>지원할 수 있는 ${L.length}개 학과 중 확률이 높은 순서입니다.</p>` : '<p>고른 계열에서 지금 성적으로 계산되는 학과가 없습니다.</p>'}</div>${L.length ? `<div class="list">${L.slice(0, 6).map((e, k) => row(e, k + 1)).join('')}</div>` : ''}`;
+    return `<div class="card" id="pu"><h3 class="t0">${esc(JSPyr.disp(pyU))} <span class="sub">${i + 1}층 · ${x.v.toFixed(0)}점</span></h3><p class="sub">통용 묶음 ${n(x.g)} · 평판 ${n(x.p)} · 브랜드 ${n(x.b)} · 대학평가 ${n(x.ev)} · 합격선 ${n(x.s)} (각 100점 만점)</p>${L.length ? `<p>지원할 수 있는 ${L.length}개 학과 중 확률이 높은 순서입니다.</p>` : '<p>고른 계열에서 지금 성적으로 계산되는 학과가 없습니다.</p>'}</div>${L.length ? `<div class="list">${L.slice(0, 6).map((e, k) => row(e, k + 1)).join('')}</div>` : ''}`;
   }
   function pyr() {
     const P = pyBase(), M = pyMine(), hit = c => P.T.findIndex(t => t.some(x => (M[x.uni] || []).some(e => e.cls === c))), say = PC.map(c => [c, hit(c)]).filter(x => x[1] >= 0);
