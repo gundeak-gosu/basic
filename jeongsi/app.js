@@ -10,7 +10,7 @@
   function fix(s) { st.f = Object.assign({}, DEF.f, s.f); for (const k of ['gun', 'sido', 'kind']) st.f[k] = arr(st.f[k]); delete st.ok; if (!Array.isArray(st.ups)) st.ups = []; st.fav = Object.assign({}, st.fav); st.pin = Object.assign({}, st.pin); st.lv = Object.assign({}, st.lv); st.dl = Object.assign({}, st.dl); }
   let st = Object.assign({}, DEF), rows = null, score = null, book = null, labels = null, ev = null, R = null, mode = 'bal', lim = 20, wl = 20, cl = 5, ouo = {};
   try { const s = JSON.parse(localStorage.getItem(KEY) || '{}'); st = Object.assign({}, DEF, s); fix(s); } catch (e) { /* 저장소를 못 쓰면 기억만 안 됨 */ }
-  const save = () => { try { localStorage.setItem(KEY, JSON.stringify(st)); } catch (e) { toast('이 브라우저에는 저장할 수 없습니다. 백업을 내려받아 두세요.'); } };
+  const save = () => { JSSync.stamp(st, Date.now(), !st.sok); if (sy.key) later(1200); try { localStorage.setItem(KEY, JSON.stringify(st)); } catch (e) { toast('이 브라우저에는 저장할 수 없습니다. 백업을 내려받아 두세요.'); } };
   let tt; const toast = (m, uni) => { const t = $('#toast'); t.textContent = m; if (uni) { const b = document.createElement('button'); b.dataset.hideu = uni; b.textContent = uni + ' 전체 빼기'; t.append(' ', b); } t.classList.add('on'); clearTimeout(tt); tt = setTimeout(() => t.classList.remove('on'), uni ? 6000 : 2600); };
 
   /* 분석기에서 뽑은 결과는 이 기기 안(IndexedDB)에만 보관 */
@@ -22,6 +22,31 @@
   async function vaultKey(pw) { const k = await crypto.subtle.importKey('raw', new TextEncoder().encode(pw.toLowerCase().replace(/[\s-]/g, '')), 'PBKDF2', false, ['deriveKey']); return crypto.subtle.deriveKey({ name: 'PBKDF2', hash: 'SHA-256', salt: vault.slice(4, 20), iterations: 600000 }, k, { name: 'AES-GCM', length: 256 }, false, ['decrypt']); }
   async function vaultOpen(key) { const z = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: vault.slice(20, 32) }, key, vault.slice(32)); return JSON.parse(await new Response(new Blob([z]).stream().pipeThrough(new DecompressionStream('gzip'))).text()); }
   async function vaultFetch() { if (!/^https?:$/.test(location.protocol) || !window.crypto || !crypto.subtle) return; try { const r = await fetch('my.enc', { cache: 'no-cache' }); if (!r.ok) return; const b = new Uint8Array(await r.arrayBuffer()); if (String.fromCharCode(...b.slice(0, 4)) === 'JSR1') vault = b; } catch (e) { /* 오프라인이거나 파일이 없음 */ } }
+  /* ── 기기 연동 ── 열쇠(q.sy)는 my.enc 안에 있어 비밀번호로 연 기기만 갖는다. 서버(sync.php)에는 암호문만 간다 */
+  const sy = { key: null, tok: '', v: -1, t: 0, err: '', busy: false, again: false, typed: 0 }; let syT;
+  const later = ms => { clearTimeout(syT); syT = setTimeout(syncNow, ms); };
+  async function syncOn(q) { if (!q.sy || sy.key || !window.CompressionStream || !/^https?:$/.test(location.protocol)) return; sy.key = await crypto.subtle.importKey('raw', JSSync.un64(q.sy.k), 'AES-GCM', false, ['encrypt', 'decrypt']); sy.tok = q.sy.t; await syncNow(); }
+  async function syncNow() {
+    if (!sy.key) return; clearTimeout(syT); if (sy.busy) { sy.again = true; return; }
+    if (Date.now() - sy.typed < 4000) return later(4000); /* 글자를 치는 중에는 화면을 바꾸지 않는다 */
+    sy.busy = true; sy.again = false; const was = sy.err, H = { 'X-Sync': sy.tok };
+    try {
+      let r = await fetch('sync.php?v=' + sy.v, { headers: H, cache: 'no-store' }), x = r.ok && await r.json(), got = 0, owe = true; if (!r.ok) throw r.status;
+      for (let i = 0; i < 5; i++) {
+        if (x.same) owe = sy.owe !== JSON.stringify(st.sy); else { const m = JSSync.merge(st, x.d ? await JSSync.unseal(sy.key, x.d) : {}); got += m.got; owe = m.owe; }
+        if (!owe) { sy.v = x.v; break; }
+        const own = JSON.stringify(st.sy); r = await fetch('sync.php', { method: 'POST', headers: H, body: JSON.stringify({ base: x.same ? sy.v : x.v, d: await JSSync.seal(sy.key, JSSync.pack(st)) }) });
+        if (r.status === 409) { x = await r.json(); continue; } if (!r.ok) throw r.status; sy.v = (await r.json()).v; sy.owe = own; break;
+      }
+      if (!owe) sy.owe = JSON.stringify(st.sy); st.sok = 1; sy.t = Date.now(); sy.err = '';
+      if (!sy.key) return; /* 그 사이 '모두 지우기'를 누름 */ try { localStorage.setItem(KEY, JSON.stringify(st)); } catch (e) { /* 저장 못 해도 화면에는 나온다 */ }
+      if (got && rows) { const y = scrollY; calc(); if (dlg.open && cur) open(cur, true); draw(); scrollTo(0, y); }
+    } catch (e) { sy.err = e === 403 ? '이 기기의 열쇠가 맞지 않습니다. 화면을 새로고침해 주세요.' : '지금 서버에 닿지 않습니다. 연결되면 자동으로 맞춥니다.'; }
+    sy.busy = false; const b = $('#sys'); if (b) b.innerHTML = syText(); else if (was !== sy.err && sy.err) toast('다른 기기와 맞추지 못했습니다. ' + sy.err);
+    later(sy.again ? 300 : sy.err ? 20000 : 45000);
+  }
+  const syText = () => !sy.key ? '이 화면은 다른 기기와 연동되지 않습니다. 기록은 이 기기에만 있습니다.' : sy.err ? `<b class="c도전">연동 대기</b> ${esc(sy.err)}` : sy.t ? `<b class="c안정">켜짐</b> 마지막으로 맞춘 때 ${stamp(sy.t)}` : '맞추는 중입니다…';
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) later(100); }); window.addEventListener('online', () => later(100)); document.addEventListener('input', () => { sy.typed = Date.now(); });
   /* 진학사 숫자는 항목마다 '며칠 자료인지'를 함께 적고, 같은 항목은 더 새 것만 남긴다(옛 값은 지워짐) */
   /* 분석기의 과거 합격선 칸 제목 2511 = 2025년 11월 수능 = 2026학년도. h[0]이 그 해다 */
   const YR = 2026;
@@ -61,7 +86,7 @@
   const reason = e => { if (!(e.p < .45 && e.up > 0 && e.no)) return ''; const k = e.J && +(st.jin[e.id] || {}).kan; return `<span class="why">${e.no.length ? esc(e.no.join(' · ')) : `<b>${e.hn === 5 ? '지난' : '자료 있는'} ${e.hn}년 중 ${e.wins}번</b> 합격선 안`}</span><span class="tag ${k ? 'acc' : ''}">${k ? `진학사 ${k}칸` : e.J && e.J.p ? '진학사 칸수 없음' : '진학사 미확인'}</span>`; };
   const pm = (e, back) => { const o = e.o, all = back && st.hideU[o.uni], t = all ? `${o.uni} 전체 다시 넣기` : back ? '다시 넣기' : '제외하기'; return `<button class="pm" ${all ? `data-showu="${esc(o.uni)}"` : `data-${back ? 'show' : 'hide'}="${esc(e.id)}"`} aria-label="${esc(all ? t : `${o.uni} ${o.dep} ${t}`)}" title="${esc(t)}">${back ? '+' : '−'}</button>`; };
   const star = e => { const f = !!st.fav[e.id], t = `${e.o.uni} ${e.o.dep} 즐겨찾기${f ? '에서 빼기' : ''}`; return `<button class="st" data-star="${esc(e.id)}" aria-pressed="${f}" aria-label="${esc(t)}" title="즐겨찾기">${f ? '★' : '☆'}</button>`; };
-  function row(e, i, back) { const o = e.o; return `<div class="row"><button class="rb" data-id="${esc(e.id)}"><span class="rk">${i}</span><span class="bd"><span class="nm">${esc(o.uni)} ${esc(o.dep)}</span><span class="meta">${e.gun}군 · ${e.seats}명 · ${esc(o.sido)}</span><span class="meta">나 상위 ${f1(o.mine)}% · 합격선 ${f1(o.nMid)}% · ${gap(o)}</span>${strip(e)}${reason(e)}${tags(e)}</span><span class="pr c${e.cls}"><b>${pc(e.p)}</b><span>${e.cls}</span><small>${ten(e.p)}</small></span></button><span class="sd">${star(e)}${pm(e, back)}</span></div>`; }
+  function row(e, i, back) { const o = e.o; return `<div class="row"><button class="rb" data-id="${esc(e.id)}"><span class="rk">${i}</span><span class="bd"><span class="nm">${esc(o.uni)} ${esc(o.dep)}</span><span class="meta">${e.gun}군 · ${e.seats}명 · ${esc(o.sido)}${(d => d && (st.fav[e.id] || d.day[2] === '6') ? ` · ${d.day[2] === '6' ? `<b class="c도전">${esc(d.txt)}</b>` : esc(d.txt)}` : '')(JSDay.get(o.uni, o.dep))}</span><span class="meta">나 상위 ${f1(o.mine)}% · 합격선 ${f1(o.nMid)}% · ${gap(o)}</span>${strip(e)}${reason(e)}${tags(e)}</span><span class="pr c${e.cls}"><b>${pc(e.p)}</b><span>${e.cls}</span><small>${ten(e.p)}</small></span></button><span class="sd">${star(e)}${pm(e, back)}</span></div>`; }
   const LEG = `<details class="card lg" id="lg"><summary><b>퍼센트와 그림 보는 법</b></summary><p><b>20%</b>는 이 학과에 나와 같은 조건으로 지원한 사람 <b>10명 중 2명쯤</b> 붙는다는 뜻입니다. 추정값이라 보장은 아닙니다.</p><span class="sp demo" role="img" aria-label="보기 그림"><i class="z" style="width:60%"></i><i class="z2" style="left:60%"></i><i class="o" style="left:48%"></i><i class="o" style="left:55%"></i><i class="o" style="left:70%"></i><i class="o n" style="left:64%"></i><i class="cut" style="left:60%"></i><b class="cl" style="left:60%">합격선</b><i class="me" style="left:34%"></i><b class="ml" style="left:34%">나</b></span><ul><li><b>파란 ▼ ‘나’</b>: 이 대학 계산식으로 본 내 등수(상위 몇 %)</li><li><b>빨간 막대</b>: 올해 예상 합격선. 여기까지 붙는다는 자리</li><li><b>회색 점</b>: 지난 5년 실제 합격선. 큰 점이 가장 최근인 2026학년도(2025년 11월 수능)</li><li><b>왼쪽이 왜 유리한가</b>: 왼쪽 끝이 전국 1등, 오른쪽으로 갈수록 등수가 내려갑니다. 내가 막대보다 왼쪽이면 마지막 합격자보다 등수가 앞선 것이고, 초록 칸 안에 있는 것입니다.</li><li><b>막대보다 조금 앞서는데 왜 40%인가</b>: 막대는 예상일 뿐이고 해마다 오르내립니다. 그 흔들림까지 셈한 확률이라, 확실히 앞서야 높게 나옵니다.</li><li><b>과거 자료 없음</b>: 분석기에 지난 합격선이 하나도 없는 학과(새로 생기거나 바뀐 학과 등)입니다. 확률이 올해 예상치에만 기대므로 진학사로 꼭 확인하세요.</li><li>회색 점이 넓게 흩어진 학과는 해마다 합격선이 크게 흔들려 예측이 덜 확실합니다.</li></ul></details>`;
   const hid = () => {
     const L = Object.keys(st.hide).map(find).filter(e => e && !st.hideU[e.o.uni]).sort((a, b) => b.p - a.p), U = Object.keys(st.hideU).sort(); if (!L.length && !U.length) return '';
@@ -146,10 +171,16 @@
     <li><b>마감 날 마지막으로 발표된 경쟁률을 넣으세요.</b> 학과를 누르고 ‘진학사 숫자’의 실시간 경쟁률에 넣습니다. 발표될 때마다 넣으면 흐름이 그려집니다. 그 뒤로 지원자가 두 배까지 늘 수 있다고 보고 판정합니다.</li>
     <li><b>도전 카드는 비슷한 학과 중 경쟁률이 낮은 쪽</b>이 낫습니다. 단, 혼자 유별나게 낮은 학과는 막판에 몰리니 피하세요.</li>
     <li><b>세 장 중 한두 장은 반드시 붙을 곳</b>에 쓰세요. 재도전을 생각하더라도 세 장 모두 크게 올려 쓰지 않는 편이 좋습니다.</li>
-    <li><b>대학마다 마감 시각과 마지막 경쟁률 발표 시각이 다릅니다.</b> 학과를 열면 ‘경쟁률 흐름’에 적어 둘 수 있습니다.${(U => U.length ? `<br>${U.map(u => `${esc(u)}: ${st.dl[u] ? `<b>${esc(st.dl[u])}</b>` : '아직 안 적음'}`).join('<br>')}` : '')([...new Set(favs().filter(e => !off(e)).map(e => e.o.uni))])}</li></ol></details>`;
+    <li><b>마지막 경쟁률은 마감 3시간 전까지만 나옵니다.</b> 올해부터 모든 대학이 같습니다. 6일에 마감하는 대학도 있으니 먼저 확인하세요. 즐겨찾기한 대학의 마감 순서는 <button class="lk" data-tab="watch">즐겨찾기</button>에 있습니다.</li></ol></details>`;
+  }
+  /* 마감 시각: 표에 있는 값 + 직접 적은 메모. 남은 시간은 그릴 때 계산 */
+  const tleft = d => { if (!d || !d.end) return ''; const n = Date.now(), h = (d.end - n) / 36e5; return h <= 0 ? '접수 끝남' : n > d.last ? `마지막 발표 지남 · ${h < 1 ? Math.ceil(h * 60) + '분' : Math.floor(h) + '시간'} 남음` : h < 48 ? `${Math.floor(h)}시간 남음` : `${Math.floor(h / 24)}일 남음`; };
+  function due() {
+    const U = [...new Map(favs().filter(e => !off(e)).map(e => [e.o.uni, e])).values()].map(e => ({ u: e.o.uni, d: JSDay.get(e.o.uni) })).sort((a, b) => (a.d && a.d.end || 9e15) - (b.d && b.d.end || 9e15)); if (!U.length) return '';
+    return `<div class="card due"><h3 class="t0">즐겨찾기 대학 마감 순서</h3><table class="t"><tr><th>대학</th><th>접수 마감</th><th>마지막 경쟁률</th></tr>${U.map(({ u, d }) => `<tr><td>${esc(u.replace('대학교', '대'))}</td><td>${d ? `<b${d.day[2] === '6' ? ' class="c도전"' : ''}>${esc(d.txt.replace(' 마감', ''))}</b><br><span class="sub">${tleft(d)}</span>` : '확인 못 함'}${st.dl[u] ? `<br><span class="sub">내 메모: ${esc(st.dl[u])}</span>` : ''}</td><td>${d && d.rate ? esc(d.rate) : '–'}</td></tr>`).join('')}</table><p class="sub">올해는 모든 대학이 <b>마감 3시간 전까지만</b> 중간 경쟁률을 보여 줍니다. 최종 경쟁률은 마감 다음 날 오전 9시부터 나옵니다. 마감 시각까지 결제를 마쳐야 접수됩니다. 바뀔 수 있으니 접수 전날 입학처에서 한 번 더 확인하세요.</p></div>`;
   }
   const favs = () => Object.keys(st.fav).filter(k => st.fav[k]).map(find).filter(Boolean);
-  const cards = (c, i) => `<div class="card"><b>${i + 1}안</b> <span class="sub">한 곳 이상 합격 ${(c.all * 100).toFixed(1)}% · 모두 불합격 ${(c.fail * 100).toFixed(1)}%</span>${c.safe === false ? ' <span class="tag warn">안정 카드 없음</span>' : ''}<div class="combo" style="margin-top:8px">${c.t.map((e, k) => e ? `<button data-id="${esc(e.id)}"><span class="tag b${e.cls}">${'가나다'[k]}군 ${e.cls} ${pc(e.p)}</span>${c.safe !== undefined && st.pin['가나다'[k]] === e.id ? ' <span class="tag">고정</span>' : ''}<br><b>${esc(e.o.uni)}</b><br>${esc(e.o.dep)}<br><span class="sub">${e.seats}명 · 나 ${f1(e.o.mine)} / 컷 ${f1(e.o.nMid)}</span>${e.high ? '<br><span class="tag b안정">환산식 유리</span>' : ''}</button>` : `<div class="sub">${'가나다'[k]}군 ${c.safe === undefined ? '후보' : '즐겨찾기'} 없음</div>`).join('')}</div></div>`;
+  const cards = (c, i) => `<div class="card"><b>${i + 1}안</b> <span class="sub">한 곳 이상 합격 ${(c.all * 100).toFixed(1)}% · 모두 불합격 ${(c.fail * 100).toFixed(1)}%</span>${c.safe === false ? ' <span class="tag warn">안정 카드 없음</span>' : ''}<div class="combo" style="margin-top:8px">${c.t.map((e, k) => e ? `<button data-id="${esc(e.id)}"><span class="tag b${e.cls}">${'가나다'[k]}군 ${e.cls} ${pc(e.p)}</span>${c.safe !== undefined && st.pin['가나다'[k]] === e.id ? ' <span class="tag">고정</span>' : ''}<br><b>${esc(e.o.uni)}</b><br>${esc(e.o.dep)}<br><span class="sub">${e.seats}명 · 나 ${f1(e.o.mine)} / 컷 ${f1(e.o.nMid)}${(d => d ? `<br>${esc(d.txt)}` : '')(JSDay.get(e.o.uni, e.o.dep))}</span>${e.high ? '<br><span class="tag b안정">환산식 유리</span>' : ''}</button>` : `<div class="sub">${'가나다'[k]}군 ${c.safe === undefined ? '후보' : '즐겨찾기'} 없음</div>`).join('')}</div></div>`;
   /* 즐겨찾기로 만드는 3장 */
   function favCombo(m) {
     const A = favs(), L = A.filter(e => !off(e)), g = k => L.filter(e => e.gun === k).sort((a, b) => b.p - a.p), C = E.favCombos(L, m[1], st.pin), J = Object.keys(st.jin).filter(i => !st.fav[i] && find(i)), add = J.length ? `<div class="acts"><button class="btn g" data-act="favjin">진학사를 올린 ${J.length}곳도 즐겨찾기에 넣기</button></div>` : '';
@@ -170,10 +201,11 @@
   }
   function watch() {
     const ids = [...new Set([...Object.keys(st.fav).filter(k => st.fav[k]), ...Object.keys(st.jin), ...Object.keys(st.log)])], L = ids.map(find).filter(Boolean).sort((a, b) => b.p - a.p);
-    return `${upBar()}<h2>즐겨찾기와 진학사 기록</h2><p class="sub">진학사 숫자를 올린 학과와 ★ 표시한 학과입니다. 학과를 누르면 숫자를 직접 고칠 수도 있습니다.</p>${favs().length ? '<div class="acts"><button class="btn" data-tab="combo" data-cs2="fav">즐겨찾기로 3장 짜기</button></div>' : ''}
+    return `${upBar()}<h2>즐겨찾기와 진학사 기록</h2><p class="sub">진학사 숫자를 올린 학과와 ★ 표시한 학과입니다. 학과를 누르면 숫자를 직접 고칠 수도 있습니다.</p>${favs().length ? '<div class="acts"><button class="btn" data-tab="combo" data-cs2="fav">즐겨찾기로 3장 짜기</button></div>' : ''}${due()}
     ${L.length ? `<div class="list">${L.map((e, i) => row(e, i + 1, off(e))).join('')}</div>` : '<div class="card empty">아직 없습니다. 추천 순위나 검색 결과에서 학과 오른쪽의 ☆를 누르세요.</div>'}
     <div class="card"><h3 style="margin-top:0">진학사 비중</h3><label class="sub">지금 ${Math.round(st.wJ * 100)}% — 모의지원자가 적은 초반에는 낮게, 접수 직전에는 높게 두세요.<input type="range" min="0" max="0.8" step="0.1" value="${st.wJ}" data-w style="width:100%"></label></div>
-    <div class="card"><h3 style="margin-top:0">백업</h3><p class="sub">기록은 이 기기의 브라우저에만 있습니다. 다른 기기로 옮기거나 지워질 때를 대비해 내려받아 두세요.</p><div class="acts"><button class="btn g" data-act="export">기록 내려받기</button><button class="btn g" data-act="import">기록 불러오기</button><button class="btn g" data-act="copy">즐겨찾기 글로 복사</button><button class="btn g" data-act="wipe">이 기기에서 모두 지우기</button></div></div>`;
+    <div class="card"><h3 style="margin-top:0">기기 연동</h3><p id="sys">${syText()}</p><p class="sub">같은 비밀번호로 연 기기끼리 즐겨찾기, 고정, 제외한 학과, 진학사 숫자, 경쟁률 기록, 메모가 똑같이 맞춰집니다. 서버에는 암호로 잠근 내용만 보관합니다. 사진과 녹화는 보내지 않습니다.</p><div class="acts"><button class="btn g" data-act="sync">지금 맞추기</button></div></div>
+    <div class="card"><h3 style="margin-top:0">백업</h3><p class="sub">만일을 대비해 기록을 파일로 내려받을 수 있습니다.</p><div class="acts"><button class="btn g" data-act="export">기록 내려받기</button><button class="btn g" data-act="import">기록 불러오기</button><button class="btn g" data-act="copy">즐겨찾기 글로 복사</button><button class="btn g" data-act="wipe">이 기기에서 모두 지우기</button></div></div>`;
   }
   /* ── 진학사 화면 올리기 ── */
   let busy = null, res = null, liveS = null, cres = null;
@@ -344,7 +376,7 @@
       const r = (p, q) => (q[1] - p[1]) / Math.max(.05, (q[0] - p[0]) / 36e5), k = L.length, n = r(L[k - 2], L[k - 1]), o = k > 2 ? r(L[0], L[k - 2]) : null;
       say = `${stamp(a)} ${L[0][1]} → ${stamp(b)} <b>${L[k - 1][1]} : 1</b>. ${o === null ? '' : n > o * 1.5 && n > 0 ? '<b class="c도전">늘어나는 속도가 빨라지고 있습니다.</b>' : n < o * .6 ? '늘어나는 속도가 느려지고 있습니다.' : '비슷한 속도로 늘고 있습니다.'}`;
     }
-    return `<div class="card"><h3 class="t0">경쟁률 흐름</h3>${g}<p>${say}${L.length && av ? ` 지금은 예년 최종 평균 ${f1(av)}의 ${Math.round(L[L.length - 1][1] / av * 100)}%입니다.` : ''}</p>${L.length ? '<button class="lk" data-act="lvundo">마지막 기록 지우기</button>' : ''}<label class="sub" style="display:block">${esc(uni)} 마감 시각과 마지막 경쟁률 발표 시각 (이 대학 모든 학과에 같이 보입니다)<input type="text" data-dl="${esc(uni)}" value="${esc(st.dl[uni] || '')}" placeholder="예: 1/6 18시 마감, 마지막 발표 15시" style="width:100%"></label></div>`;
+    return `<div class="card"><h3 class="t0">경쟁률 흐름</h3>${g}<p>${say}${L.length && av ? ` 지금은 예년 최종 평균 ${f1(av)}의 ${Math.round(L[L.length - 1][1] / av * 100)}%입니다.` : ''}</p>${L.length ? '<button class="lk" data-act="lvundo">마지막 기록 지우기</button>' : ''}${(d => d ? `<p class="dd"><b>${esc(d.txt)}</b>${tleft(d) ? ` (${tleft(d)})` : ''}<br>${d.rate ? `마지막 경쟁률 발표 ${esc(d.rate)} · ` : ''}최종 경쟁률 ${esc(d.fin)}부터</p>` : '')(JSDay.get(uni, e.o.dep))}<label class="sub" style="display:block">${esc(uni)} 메모 (이 대학 모든 학과에 같이 보입니다)<input type="text" data-dl="${esc(uni)}" value="${esc(st.dl[uni] || '')}" placeholder="예: 서류 1/11까지, 마감 시각 바뀜" style="width:100%"></label></div>`;
   }
   const cutTrend = t => { const a = t[0], b = t[t.length - 1], d = b[1] - a[1], k = t[Math.max(0, t.length - 4)], r = b[1] - k[1]; return `<p>최종컷 ${esc(a[0])} ${a[1]} → ${esc(b[0])} <b>${b[1]}</b> (${d >= 0 ? '+' : ''}${d.toFixed(2)})<br>${Math.abs(r) < .05 ? '최근 며칠은 거의 그대로입니다.' : r > 0 ? '<b class="c도전">최근에도 오르고 있어 더 밀릴 수 있습니다.</b>' : '<b class="c안정">최근 내려오고 있습니다.</b>'}</p>`; };
   function trend(l) { const a = l.filter(x => x.rank && x.total); if (a.length < 2) return '<p class="sub">두 번 이상 기록하면 흐름을 알려 줍니다.</p>'; const d = a[a.length - 1].rank / a[a.length - 1].total - a[0].rank / a[0].total; return `<p>${Math.abs(d) < .02 ? '내 위치가 거의 그대로입니다.' : d > 0 ? '<b class="c도전">위에서 사람이 들어와 밀리고 있습니다.</b>' : '<b class="c안정">위 사람이 빠져 올라가고 있습니다.</b>'}</p>`; }
@@ -369,8 +401,8 @@
     else if (d.act === 'fav') { if (st.fav[cur]) { delete st.fav[cur]; for (const k in st.pin) if (st.pin[k] === cur) delete st.pin[k]; } else st.fav[cur] = 1; refresh(); } else if (d.act === 'hide') { st.hide[cur] = 1; dlg.close(); refresh(); toast('이 학과를 뺐습니다. 목록 맨 아래 ‘제외한 학과’에서 되돌릴 수 있습니다.'); }
     else if (d.act === 'parse') { const p = E.parsePaste($('#paste').value), n = Object.keys(p).length; if (!n) return toast('아는 항목을 찾지 못했습니다. 숫자를 직접 넣어 주세요.'); put(cur, p, md(Date.now())); st.jin[cur].up = Date.now(); refresh(); toast(n + '개 항목을 채웠습니다. 화면과 맞는지 확인하세요.'); }
     else if (d.act === 'lvundo') { const L = st.lv[cur]; L.pop(); if (!L.length) delete st.lv[cur]; if (st.jin[cur]) { if (L.length) st.jin[cur].live = L[L.length - 1][1]; else delete st.jin[cur].live; } refresh(); } else if (d.act === 'jclear') { delete st.jin[cur]; refresh(); } else if (d.act === 'log') { const j = st.jin[cur]; if (!j) return toast('먼저 진학사 숫자를 넣어 주세요.'); (st.log[cur] = st.log[cur] || []).push({ d: today(), kan: j.kan, rank: j.rank, total: j.total, last: j.last, p: find(cur).p }); refresh(); toast('기록했습니다.'); }
-    else if (d.act === 'export') dl('정시등록기_기록.json', JSON.stringify(st)); else if (d.act === 'import') { const i = document.createElement('input'); i.type = 'file'; i.accept = '.json'; i.onchange = async () => { try { const x = JSON.parse(await i.files[0].text()); if (!x || !x.f || !x.jin) throw 0; st = Object.assign({}, DEF, x); fix(x); refresh(); toast('불러왔습니다.'); } catch (e) { toast('기록 파일이 아닙니다.'); } }; i.click(); }
-    else if (d.act === 'wipe') { if (confirm('이 기기에 저장된 성적, 분석 결과, 진학사 기록을 모두 지울까요?')) { localStorage.removeItem(KEY); idb('readwrite', x => x.clear()).catch(() => {}).then(() => location.reload()); } }
+    else if (d.act === 'sync') { sy.typed = 0; syncNow(); } else if (d.act === 'export') dl('정시등록기_기록.json', JSON.stringify(st)); else if (d.act === 'import') { const i = document.createElement('input'); i.type = 'file'; i.accept = '.json'; i.onchange = async () => { try { const x = JSON.parse(await i.files[0].text()); if (!x || !x.f || !x.jin) throw 0; const own = st.sy, sok = st.sok; for (const k of Object.keys(st)) delete st[k]; Object.assign(st, DEF, x); fix(x); st.sy = own; st.sok = sok; refresh(); toast('불러왔습니다.'); } catch (e) { toast('기록 파일이 아닙니다.'); } }; i.click(); }
+    else if (d.act === 'wipe') { if (confirm('이 기기에 저장된 성적, 분석 결과, 진학사 기록을 모두 지울까요? 다른 기기의 기록은 그대로 남고, 이 기기에서 비밀번호를 다시 넣으면 돌아옵니다.')) { sy.key = null; clearTimeout(syT); localStorage.removeItem(KEY); idb('readwrite', x => x.clear()).catch(() => {}).then(() => location.reload()); } }
     else if (d.act === 'copy') { const t = Object.keys(st.fav).map(find).filter(Boolean).map(e => `${e.gun}군 ${e.o.uni} ${e.o.dep} ${e.seats}명 | ${e.cls} ${pc(e.p)} | 나 ${f1(e.o.mine)} 컷 ${f1(e.o.nMid)}`).join('\n'); if (!t) return toast('즐겨찾기가 없습니다.'); navigator.clipboard.writeText(t).then(() => toast('복사했습니다.'), () => toast('복사하지 못했습니다.')); }
   });
   document.addEventListener('input', e => { if (e.target.id !== 'sq') return; sq = e.target.value; sl = 20; clearTimeout(document.sqt); document.sqt = setTimeout(() => { const s = $('#sr'); if (!s) return; s.innerHTML = found(); $('#rl').hidden = !E.query(sq, rows).empty; }, 150); });
@@ -387,16 +419,16 @@
   const sel = q => `[data-j="${q.dataset.j}"]` + (q.dataset.i !== undefined ? `[data-i="${q.dataset.i}"]` : ''), ev0next = () => { const x = nextSel; nextSel = null; return x; };
 
   async function boot() {
-    const s = document.getElementById('seed'); let d = null, k = null; try { const q = await idb('readonly', x => x.get('d')); if (q && q.pk) d = q; k = await idb('readonly', x => x.get('k')); } catch (e) { /* 첫 실행 */ }
+    const s = document.getElementById('seed'); let d = null, k = null, syq = null; try { const q = await idb('readonly', x => x.get('d')); if (q && q.pk) d = q; k = await idb('readonly', x => x.get('k')); } catch (e) { /* 첫 실행 */ }
     if (s) { const q = JSON.parse(s.textContent); if (!d || !d.score || st.ver !== q.ver) d = adopt(q); }
-    else { await vaultFetch(); if (vault && k) try { const q = await vaultOpen(k); opened = true; if (!d || !d.score || st.ver !== q.ver) { d = adopt(q); await keep(q); } } catch (e) { /* 비밀번호가 바뀜: 다시 묻는다 */ } }
-    if (d) { rows = E.unpack(d.pk); score = d.score; calc(); } draw();
+    else { await vaultFetch(); if (vault && k) try { const q = await vaultOpen(k); opened = true; syq = q; if (!d || !d.score || st.ver !== q.ver) { d = adopt(q); await keep(q); } } catch (e) { /* 비밀번호가 바뀜: 다시 묻는다 */ } }
+    if (d) { rows = E.unpack(d.pk); score = d.score; calc(); } draw(); if (syq) syncOn(syq);
   }
   document.addEventListener('submit', async e => {
     if (e.target.id !== 'vf') return; e.preventDefault(); const pw = $('#vp').value, rem = $('#vr').checked, btn = e.target.querySelector('button'); if (!pw) return toast('비밀번호를 넣어 주세요.');
     if (!window.DecompressionStream) return toast('이 브라우저는 오래되어 열 수 없습니다. 크롬을 업데이트해 주세요.');
     btn.disabled = true; btn.textContent = '여는 중…';
-    try { const key = await vaultKey(pw), q = adopt(await vaultOpen(key)); opened = true; rows = E.unpack(q.pk); score = q.score; if (rem) { await keep(q); await idb('readwrite', x => x.put(key, 'k')).catch(() => {}); } calc(); st.tab = 'rec'; save(); draw(); scrollTo(0, 0); }
+    try { const key = await vaultKey(pw), q = adopt(await vaultOpen(key)); opened = true; syncOn(q).catch(() => {}); rows = E.unpack(q.pk); score = q.score; if (rem) { await keep(q); await idb('readwrite', x => x.put(key, 'k')).catch(() => {}); } calc(); st.tab = 'rec'; save(); draw(); scrollTo(0, 0); }
     catch (x) { btn.disabled = false; btn.textContent = '열기'; toast('비밀번호가 맞지 않습니다.'); }
   });
   boot();
