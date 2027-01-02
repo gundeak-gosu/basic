@@ -159,15 +159,68 @@
     const y0 = Math.round(PH * OV.top), M = Math.round(PH * OV.move), miss = (s, st) => { let n = 0, k = 0; for (let y = Math.max(y0, y0 + s); y < Math.min(PH, PH + s); y += st) { const p = y * PW, q = (y - s) * PW; for (let x = 0; x < PW; x++) { if (Math.abs(a[p + x] - b[q + x]) > OV.px) n++; k++; } } return n / k; };
     if (miss(0, 1) < .006) return 2; let bs = 0, bm = 9; for (let s = -M; s <= M; s++) { const m = miss(s, 3); if (m < bm) { bm = m; bs = s; } } return miss(bs, 1) < OV.bad ? 1 : 0;
   }
+  /* ── 동영상 열기: ① 영상 재생기 ② 파일을 직접 풀기(mp4·mov) ③ 메모리에 복사해 재생기로. 막히면 읽던 지점부터 다음 길로 잇는다 ── */
+  const shown = () => document.hidden ? new Promise(ok => { const f = () => { if (!document.hidden) { document.removeEventListener('visibilitychange', f); ok(); } }; document.addEventListener('visibilitychange', f); }) : null;
+  const gap = D => Math.max(.5, D / 1200);
+  async function* viaPlayer(file, from, ctl, last) {
+    const v = document.createElement('video'); v.crossOrigin = 'anonymous'; v.muted = true; v.playsInline = true; v.preload = 'auto'; const url = URL.createObjectURL(file); v.src = url;
+    try {
+      await new Promise((ok, no) => { v.onloadeddata = ok; v.onerror = () => no(Error('이 브라우저가 못 여는 동영상 형식입니다. 크롬에서 열거나 화면 캡처 사진으로 올려 주세요.')); setTimeout(() => no(Error('동영상을 여는 데 너무 오래 걸립니다.')), 30000); });
+      const seek = t => new Promise(ok => { const k = setTimeout(() => ok(0), 4000); v.onseeked = () => { clearTimeout(k); ok(1); }; v.currentTime = t; });
+      if (!isFinite(v.duration)) { await seek(1e7); } const D = isFinite(v.duration) ? v.duration : v.currentTime, step = gap(D); let slow = 0;
+      for (let t = from; t < D && !(ctl && ctl.stop); t += step) { await shown(); slow = await seek(Math.min(t + .05, Math.max(0, D - .05))) ? 0 : slow + 1; if (slow > 2 && !last) throw Error('동영상 재생이 멈췄습니다.'); yield [v, v.videoWidth, v.videoHeight, t, D]; }
+    } finally { URL.revokeObjectURL(url); v.removeAttribute('src'); }
+  }
+  /* mp4·mov 목차(moov)에서 영상 조각의 위치와 시각만 꺼낸다 */
+  async function mp4(file) {
+    const bad = () => Error('이 동영상은 직접 풀 수 없습니다.'), cut = async (a, n) => new DataView(await file.slice(a, a + n).arrayBuffer()), nm = (d, p) => String.fromCharCode(d.getUint8(p), d.getUint8(p + 1), d.getUint8(p + 2), d.getUint8(p + 3)); let M = null;
+    for (let p = 0; p + 8 <= file.size;) { const h = await cut(p, 16); let n = h.getUint32(0), k = 8; if (n === 1 && h.byteLength >= 16) { n = Number(h.getBigUint64(8)); k = 16; } if (!n) n = file.size - p; if (n < k) break; if (nm(h, 4) === 'moov') { M = await cut(p + k, n - k); break; } p += n; }
+    if (!M) throw bad(); const kids = (a, z) => { const L = []; for (let p = a; p + 8 <= z;) { const n = M.getUint32(p); if (n < 8 || p + n > z) break; L.push({ t: nm(M, p + 4), a: p + 8, z: p + n }); p += n; } return L; }, get = (b, ...path) => path.reduce((q, t) => q && kids(q.a, q.z).find(x => x.t === t), b);
+    for (const tr of kids(0, M.byteLength).filter(x => x.t === 'trak')) {
+      const hd = get(tr, 'mdia', 'hdlr'); if (!hd || nm(M, hd.a + 8) !== 'vide') continue; const S = get(tr, 'mdia', 'minf', 'stbl'), md = get(tr, 'mdia', 'mdhd'), th = get(tr, 'tkhd'); if (!S || !md) continue;
+      const T = M.getUint32(md.a + (M.getUint8(md.a) ? 20 : 12)), box = t => kids(S.a, S.z).find(x => x.t === t), sd = box('stsd'), e = sd && kids(sd.a + 8, sd.z)[0]; if (!e || !T) continue;
+      const w = M.getUint16(e.a + 24), h = M.getUint16(e.a + 26), ex = kids(e.a + 78, e.z), c = ex.find(x => /^(avcC|hvcC|vpcC|av1C)$/.test(x.t)); if (!c) throw bad(); const u = i => M.getUint8(c.a + i), x2 = n => n.toString(16).padStart(2, '0').toUpperCase(), d2 = n => String(n).padStart(2, '0'); let codec;
+      if (c.t === 'avcC') codec = 'avc1.' + x2(u(1)) + x2(u(2)) + x2(u(3));
+      else if (c.t === 'hvcC') { let r = 0, f = M.getUint32(c.a + 2); for (let i = 0; i < 32; i++) { r = (r << 1 | f & 1) >>> 0; f >>>= 1; } const cs = []; for (let i = 6; i < 12; i++) cs.push(u(i)); while (cs.length && !cs[cs.length - 1]) cs.pop(); codec = [e.t, ['', 'A', 'B', 'C'][u(1) >> 6] + (u(1) & 31), r.toString(16), (u(1) & 32 ? 'H' : 'L') + u(12), ...cs.map(q => q.toString(16))].join('.'); }
+      else if (c.t === 'vpcC') codec = ['vp09', d2(u(4)), d2(u(5)), d2(u(6) >> 4)].join('.'); else codec = 'av01.' + (u(1) >> 5) + '.' + d2(u(1) & 31) + (u(2) & 128 ? 'H' : 'M') + '.' + (u(2) & 64 ? '10' : '08');
+      const tab = (b, k, n) => { const L = []; if (b) for (let i = 0, N = M.getUint32(b.a + 4); i < N; i++) L.push(Array.from({ length: n }, (_, j) => M.getInt32(b.a + 8 + (i * n + j) * k))); return L; }; const zb = box('stsz'), co = box('stco') || box('co64'); if (!zb || !co) throw bad();
+      const fix = M.getUint32(zb.a + 4), N = M.getUint32(zb.a + 8), big = co.t === 'co64', CN = M.getUint32(co.a + 4), sc = tab(box('stsc'), 4, 3), P = []; if (!N) throw bad(); /* 조각난(fragmented) mp4는 여기 안 적혀 있다 */
+      for (let k = 0, s = 0, r = 0; k < CN && s < N; k++) { while (sc[r + 1] && sc[r + 1][0] <= k + 1) r++; let o = big ? Number(M.getBigUint64(co.a + 8 + k * 8)) : M.getUint32(co.a + 8 + k * 4); for (let j = 0; j < sc[r][1] && s < N; j++, s++) { const n = fix || M.getUint32(zb.a + 12 + s * 4); P.push({ o, n, key: false }); o += n; } }
+      let i = 0, t = 0; for (const [n, d] of tab(box('stts'), 4, 2)) for (let k = 0; k < n && P[i]; k++) { P[i++].t = t; t += d; } const D = t / T; i = 0; for (const [n, d] of tab(box('ctts'), 4, 2)) for (let k = 0; k < n && P[i]; k++) P[i++].t += d;
+      const ks = box('stss'); if (ks) for (const [k] of tab(ks, 4, 1)) { if (P[k - 1]) P[k - 1].key = true; } else P.forEach(p => { p.key = true; }); const t0 = P.reduce((m, p) => Math.min(m, p.t), 1 / 0); for (const p of P) p.t = (p.t - t0) / T;
+      let turn = 0; if (th) { const q = th.a + (M.getUint8(th.a) ? 52 : 40), a = M.getInt32(q), b = M.getInt32(q + 4); turn = b > 0 ? 90 : b < 0 ? 270 : a < 0 ? 180 : 0; }
+      return { P, D, turn, cfg: { codec, codedWidth: w, codedHeight: h, optimizeForLatency: true, ...(c.t === 'avcC' || c.t === 'hvcC' ? { description: new Uint8Array(M.buffer.slice(c.a, c.z)) } : {}) } };
+    }
+    throw bad();
+  }
+  async function* viaCodec(file, from, ctl) {
+    if (!root.VideoDecoder) throw Error('이 브라우저는 동영상을 직접 풀지 못합니다.'); const { P, D, turn, cfg } = await mp4(file); if (!(await VideoDecoder.isConfigSupported(cfg)).supported) throw Error('이 브라우저가 못 푸는 동영상 형식입니다.');
+    const step = gap(D), keys = P.map((p, i) => p.key ? i : -1).filter(i => i >= 0), keyAt = t => { let k = keys[0] || 0; for (const i of keys) if (P[i].t <= t + 1e-4) k = i; else break; return k; }; let goal = from, tries = 0;
+    const pic = f => { const w = f.displayWidth, h = f.displayHeight, side = turn % 180, c = canvas(side ? h : w, side ? w : h), x = c.getContext('2d', { willReadFrequently: true }); x.translate(c.width / 2, c.height / 2); x.rotate(turn * Math.PI / 180); x.drawImage(f, -w / 2, -h / 2, w, h); return c; };
+    while (goal < D && !(ctl && ctl.stop)) {
+      const picks = []; let prev = null, err = null, ping = () => {}; const took = f => { while (prev && goal < D && f > goal + .05) { const c = pic(prev); picks.push([c, c.width, c.height, goal, D]); goal += step; while (goal < D && f > goal + .05) goal += step; } };
+      const dec = new VideoDecoder({ output: f => { try { took(f.timestamp / 1e6); } catch (e) { err = e; } if (prev) prev.close(); prev = f; ping(); }, error: e => { err = e; ping(); } }), g0 = goal, tick = () => new Promise(ok => { ping = ok; setTimeout(ok, 50); });
+      try {
+        dec.configure(cfg); let i = keyAt(goal), buf = null, b0 = 0, idle = Date.now(), fed = 0;
+        while (!err && i < P.length && goal < D && !(ctl && ctl.stop)) {
+          if (picks.length) { yield picks.shift(); await shown(); idle = Date.now(); continue; } if (dec.decodeQueueSize > 8) { await tick(); if (Date.now() - idle > 15000) throw Error('동영상을 푸는 중 멈췄습니다.'); continue; } idle = Date.now();
+          const k = keyAt(goal); if (k > i) i = k; /* 볼 장면 사이의 필요 없는 구간은 건너뛴다 */ const p = P[i]; if (!buf || p.o < b0 || p.o + p.n > b0 + buf.byteLength) { b0 = p.o; buf = new Uint8Array(await file.slice(b0, b0 + Math.max(p.n, 4 << 20)).arrayBuffer()); }
+          dec.decode(new EncodedVideoChunk({ type: p.key ? 'key' : 'delta', timestamp: Math.round(p.t * 1e6), data: buf.subarray(p.o - b0, p.o - b0 + p.n) })); i++; if (++fed % 8 === 0) await new Promise(ok => setTimeout(ok)); }
+        if (!err && goal < D && !(ctl && ctl.stop)) { await late(dec.flush(), 20000); if (!err) took(D + 1); } while (picks.length) yield picks.shift(); if (err) throw err;
+      } catch (e) { while (picks.length) yield picks.shift(); if (goal > g0) tries = 0; if (++tries > 2) throw e; /* 다른 앱에 다녀오면 해독기를 빼앗길 수 있다. 새로 열어 잇는다 */ } finally { if (prev) prev.close(); prev = null; if (dec.state !== 'closed') dec.close(); }
+    }
+  }
+  async function* viaCopy(file, from, ctl) { if (file.size > 4e8) throw Error('동영상이 너무 큽니다.'); yield* viaPlayer(new Blob([await file.arrayBuffer()], { type: file.type || 'video/mp4' }), from, ctl, true); }
   async function* frames(file, stat, ctl) {
     if (/^video\//.test(file.type) || /\.(mp4|mov|webm|mkv)$/i.test(file.name || '')) {
-      const v = document.createElement('video'); v.muted = true; v.playsInline = true; v.preload = 'auto'; const url = URL.createObjectURL(file); v.src = url;
-      try {
-        await new Promise((ok, no) => { v.onloadeddata = ok; v.onerror = () => no(Error('이 브라우저가 못 여는 동영상 형식입니다. 크롬에서 열거나 화면 캡처 사진으로 올려 주세요.')); setTimeout(() => no(Error('동영상을 여는 데 너무 오래 걸립니다.')), 30000); });
-        const seek = t => new Promise(ok => { const k = setTimeout(ok, 4000); v.onseeked = () => { clearTimeout(k); ok(); }; v.currentTime = t; });
-        if (!isFinite(v.duration)) { await seek(1e7); } const D = isFinite(v.duration) ? v.duration : v.currentTime; let ref = []; const step = Math.max(.5, D / 1200);
-        for (let t = 0; t < D && !(ctl && ctl.stop); t += step) { if (document.hidden) await new Promise(ok => { const f = () => { if (!document.hidden) { document.removeEventListener('visibilitychange', f); ok(); } }; document.addEventListener('visibilitychange', f); }); await seek(Math.min(t + .05, Math.max(0, D - .05))); stat && stat(t / D); const s = tallPic(v, v.videoWidth, v.videoHeight); let n = 0; for (const r of ref) { n += seen(r, s); if (n > 1) break; } if (n > 1) continue; /* 같은 내용을 서로 다른 장면에서 두 번은 읽어야 잘못 읽은 숫자를 걸러 낸다 */ ref.unshift(s); ref.length = Math.min(3, ref.length); yield [v, v.videoWidth, v.videoHeight]; }
-      } finally { URL.revokeObjectURL(url); v.removeAttribute('src'); }
+      let at = 0, why = null; const ref = [];
+      for (const open of [viaPlayer, viaCodec, viaCopy]) {
+        try {
+          for await (const [v, w, h, t, D] of open(file, at, ctl)) { const s = tallPic(v, w, h); at = t; stat && stat(t / D); let n = 0; for (const r of ref) { n += seen(r, s); if (n > 1) break; } if (n < 2) { /* 같은 내용을 서로 다른 장면에서 두 번은 읽어야 잘못 읽은 숫자를 걸러 낸다 */ ref.unshift(s); ref.length = Math.min(3, ref.length); yield [v, w, h]; } at = t + gap(D); }
+          return;
+        } catch (e) { root.console && console.warn('동영상', open.name, at, e.message); if (!why) why = e; if (ctl && ctl.stop) return; }
+      }
+      throw why.name === 'SecurityError' ? Error(at ? `영상의 ${Math.round(at)}초까지만 읽었습니다. 브라우저가 그 뒤 화면을 내주지 않습니다. 남은 부분은 화면 캡처 사진으로 올려 주세요.` : '이 브라우저가 영상의 화면을 내주지 않습니다. 크롬을 최신으로 바꾸거나 화면 캡처 사진으로 올려 주세요.') : why;
     } else { let b; try { b = await createImageBitmap(file); } catch (e) { throw Error('사진으로 열 수 없는 파일입니다.'); } stat && stat(0); yield [b, b.width, b.height]; b.close(); }
   }
 
