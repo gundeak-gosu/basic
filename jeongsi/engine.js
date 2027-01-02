@@ -63,6 +63,15 @@
   function pKan(k) { if (!(k > 0)) return null; if (k <= 1) return .02; for (let i = 1; i < KAN.length; i++) if (k <= KAN[i][0]) { const [a, p] = KAN[i - 1], [b, q] = KAN[i]; return sig(lg(p) + (lg(q) - lg(p)) * (k - a) / (b - a)); } return .99; }
   /* 대학별 칸수 합격률 [올해-1, -2, -3]: 최근 해를 두 배로 본 평균 */
   function krAvg(kr, k) { const a = kr && (kr[k] || k > 7 && kr[7]); if (!a) return null; let s = 0, w = 0; a.forEach((x, i) => { if (x !== null && isFinite(x)) { const q = i ? 1 : 2; s += x * q; w += q; } }); return w ? s / w / 100 : null; }
+  /* 모의지원은 접수가 가까울수록 믿을 만하다. 처음에는 원하는 곳에 상향으로 넣다가 점점 안정으로 내려와 합격선이 대개 올라간다.
+     그래서 12/31 전 자료가 '유리하다'고 할 때만 비중을 줄인다. 불리하다는 자료는 그대로 믿는다. 모의지원자가 아주 적은 학과도 줄인다 */
+  const md = d => { const m = /(\d+)\/(\d+)/.exec(d || ''); return m ? (+m[1] > 8 ? +m[1] - 12 : +m[1]) * 100 + +m[2] : null; };
+  function trust(j, seats, good) {
+    const ds = ['kan', 'rank', 'cut'].map(k => j.d && md(j.d[k])).filter(x => x !== null && x !== undefined), t = ds.length ? Math.max(...ds) : null, why = []; let w = 1;
+    if (t !== null && t < 31) { why.push('12/31 전 자료'); if (good) w *= t <= 25 ? .4 : .7; }
+    if (+j.total > 0 && +j.total < Math.max(15, 2 * seats)) { why.push('모의지원자가 적음'); w *= good ? .5 : .75; }
+    return { w, why };
+  }
   /* j: {kan, kanIdx, kanN, rank, total, first, last, seats, fill:[3], comp:[3], cut, live} */
   function jinhak(j, seats0, kr, dcut) {
     const o = { sig: [], notes: [] }; if (!j) return null; const seats = +j.seats || seats0;
@@ -72,9 +81,12 @@
       o.k = +j.first > 0 ? clamp(seats / j.first, .5, 3) : 1; o.real = rk * o.k; o.needFill = Math.max(0, (o.real - seats) / seats * 100);
       if (f.length) { const s = .28; o.pFill = f.reduce((a, x) => a + phi((Math.log(1 + x / 100) - Math.log(1 + o.needFill / 100)) / s), 0) / f.length; o.fillAvg = f.reduce((a, b) => a + b, 0) / f.length; o.sig.push([clamp(o.pFill, .02, .98), 1]); }
       if (+j.last > 0) { o.mult = j.last / rk; o.pLast = clamp(phi(Math.log(o.mult) / .28), .02, .98); o.sig.push([o.pLast, 1]); }
-      if (+j.total > 0) { const fin = f.length ? seats * (1 + o.fillAvg / 100) : +j.last > 0 ? j.last * o.k : seats; o.limit = fin / (rk / j.total) / seats; /* 내 위치 비율이 유지될 때 버틸 수 있는 경쟁률 */ if (c.length) o.compAvg = c.reduce((a, b) => a + b, 0) / c.length; }
-      if (+j.live > 0 && o.limit) o.liveOk = +j.live <= o.limit - 2 ? 2 : +j.live <= o.limit ? 1 : 0;
+      if (+j.total > 0) { const fin = f.length ? seats * (1 + o.fillAvg / 100) : +j.last > 0 ? j.last * o.k : seats; o.limit = fin / (rk / j.total) / seats; /* 내 위치 비율이 유지될 때 버틸 수 있는 경쟁률 */ }
+      /* 마지막 발표 뒤 마감까지 지원자의 절반 가까이가 더 들어올 수 있다. 두 배가 되어도 한계 안이어야 유리 */
+      if (+j.live > 0 && o.limit) o.liveOk = +j.live * 2 <= o.limit ? 2 : +j.live <= o.limit ? 1 : 0;
     }
+    if (c.length) o.compAvg = c.reduce((a, b) => a + b, 0) / c.length;
+    if (+j.live > 0 && o.compAvg && +j.live < o.compAvg * .35) { o.burst = true; if (o.liveOk === 2) o.liveOk = 1; } /* 유별나게 낮으면 마감 직전에 몰린다 */
     /* 진학사 최종컷과 내 점수의 거리(등수 기준): 컷 바로 아래면 절반이 안 된다 */
     if (dcut !== null && dcut !== undefined) { let t = 0; if (j.tr && j.tr.length > 3) { const b = j.tr, n = b.length - 1; t = b[n][1] > b[n - 3][1] ? .08 : 0; } o.pCut = clamp(phi((dcut - t) / .25), .02, .98); o.sig.push([o.pCut, 1]); }
     if (o.sig.length) { let a = 0, w = 0; for (const [p, q] of o.sig) { a += lg(clamp(p, .02, .98)) * q; w += q; } o.p = sig(a / w); }
@@ -127,7 +139,7 @@
       const pr = pHist(M.res, Math.max(1, seats), margin, hh); if (pr === null) continue; const pe = K.cal(pr);
       let p0 = .35 * (pa < .5 ? pa * (.6 + .8 * pa) : pa) + .65 * pe;
       p0 = clamp(p0, .005, .985);
-      let p = p0; const J = jinhak(jn, seats, st.kr && st.kr[o.uni], jn && +jn.cut > 0 ? cutDist(o, +jn.cut) : null); const w = st.wJ === undefined ? .5 : st.wJ; if (J && J.p) { const q = J.p < p0 ? Math.min(.85, w + .2) : w; /* 둘이 다르면 낮은 쪽을 더 믿는다 */ p = sig((1 - q) * lg(p0) + q * lg(J.p)); }
+      let p = p0; const J = jinhak(jn, seats, st.kr && st.kr[o.uni], jn && +jn.cut > 0 ? cutDist(o, +jn.cut) : null); const w = st.wJ === undefined ? .5 : st.wJ; if (J && J.p) { let q = J.p < p0 ? Math.min(.85, w + .2) : w, tr = trust(jn, seats, J.p >= p0); J.why = tr.why; J.tw = tr.w; /* 둘이 다르면 낮은 쪽을 더 믿는다 */ q *= tr.w; p = sig((1 - q) * lg(p0) + q * lg(J.p)); }
       const adv = b - logit(o.mine), vRaw = -logit(o.nMid), pref = st.pref && +st.pref[o.uni] || 0;
       const wins = hist.filter(x => x >= o.mine).length;
       const e = { o, id: o.id, gun, seats, opened, pa, pe, p0, p, J, adv, margin, v: vRaw - .5 * clamp(adv, -.5, 2) + pref * .15, vRaw, wins, hn: hist.length, cau: caution(o), chk: 0, note: '', high: adv > .15 /* ‘유리한 대학’ 탭과 같은 기준 */ }; const ck = st.chk && st.chk[fk(o)]; if (ck) { e.chk = ck[0]; e.note = ck[1] || ''; e.hak = ck[2] === 1; e.bad = ck[2] === 2; if (e.bad && !seen[fk(o)]) e.high = false; } if (seen[fk(o)]) e.chk = 3; e.diff = seen[fk(o)] === false; e.lean = e.chk < 1 && (e.high || e.bad); if (e.lean && !(J && J.p)) p = e.p = sig(lg(p) - (e.bad ? .8 : .25)); /* 확인 못 한 유리함은 조금 깎는다 */
@@ -199,6 +211,6 @@
     o.last = g('최종\\s?합격?', '추가\\s?합격?', '추합'); o.cut = g('최종\\s?컷'); const k = /(\d)\s?칸/.exec(s); if (k) o.kan = +k[1];
     o.fill = many('충원율', '충원\\s?률'); o.comp = many('경쟁률'); for (const q in o) if (o[q] === undefined) delete o[q]; return o;
   }
-  const api = { COL, extract, pack, unpack, evaluate, rank, query, combos, backtest, jinhak, cutGap, cutShift, parsePaste, passFilter, isSpecial, isCollege, BINS, logit, inv, pKan };
+  const api = { COL, extract, pack, unpack, evaluate, rank, query, combos, backtest, jinhak, cutGap, cutShift, trust, parsePaste, passFilter, isSpecial, isCollege, BINS, logit, inv, pKan };
   root.JSEngine = api; if (typeof module !== 'undefined') module.exports = api;
 })(typeof window !== 'undefined' ? window : globalThis);

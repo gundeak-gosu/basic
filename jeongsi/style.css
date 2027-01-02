@@ -47,3 +47,4 @@ dialog{border:0;padding:0;background:var(--bg);color:var(--ink);width:min(760px,
 .gn{list-style:none;margin:8px 0;padding:0}.gn li{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:6px 0;border-top:1px solid var(--line)}.gn .btn{flex:none}
 .cg.of{margin:12px 0}
 .ou{margin:16px 0}.ou h3{margin:0 0 6px;font-size:16px}.ou>.btn{margin-top:6px}
+.ck{padding-left:20px;margin:10px 0 0}.ck li{margin:0 0 12px}
