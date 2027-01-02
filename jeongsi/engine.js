@@ -144,7 +144,8 @@
       if (!(o.sHi > o.sMid && o.sMid > o.sLo) || !ok(o.nMid)) continue;
       const z = (o.score - o.sMid) / (o.score >= o.sMid ? o.sHi - o.sMid : o.sMid - o.sLo) * .8416, up = CS.g + (K.ub[o.uni] || 0), gz = CS.g && ok(o.nHi) && o.nHi < o.nMid ? CS.g / (logit(o.nMid) - logit(o.nHi)) * .8416 : 0, pa = phi(z + shift * 1.5 - gz);
       const margin = logit(o.nMid) + shift - up - logit(o.mine), hist = o.h.filter(ok), hh = o.h.slice(0, 2).some(ok);
-      const pr = pHist(M.res, Math.max(1, seats), margin, hh); if (pr === null) continue; const pe = K.cal(pr);
+      /* 이월로 인원이 늘어도 과거 변동 폭은 원래 인원 기준: 구간 경계에서 확률이 뛰지 않게 */
+      const pr = pHist(M.res, Math.max(1, opened ? seats : Math.min(seats, Math.max(1, o.seats))), margin, hh); if (pr === null) continue; const pe = K.cal(pr);
       let p0 = .35 * (pa < .5 ? pa * (.6 + .8 * pa) : pa) + .65 * pe;
       p0 = clamp(p0, .005, .985);
       let p = p0; const J = jinhak(jn, seats, st.kr && st.kr[o.uni], jn && +jn.cut > 0 ? cutDist(o, +jn.cut) : null); const w = st.wJ === undefined ? .5 : st.wJ; if (J && J.p) { let q = J.p < p0 ? Math.min(.85, w + .2) : w, tr = trust(jn, seats, J.p >= p0); J.why = tr.why; J.tw = tr.w; /* 둘이 다르면 낮은 쪽을 더 믿는다 */ q *= tr.w; p = sig((1 - q) * lg(p0) + q * lg(J.p)); }
