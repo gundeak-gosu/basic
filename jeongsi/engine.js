@@ -234,6 +234,14 @@
     o.last = g('최종\\s?합격?', '추가\\s?합격?', '추합'); o.cut = g('최종\\s?컷'); const k = /(\d)\s?칸/.exec(s); if (k) o.kan = +k[1];
     o.fill = many('충원율', '충원\\s?률'); o.comp = many('경쟁률'); for (const q in o) if (o[q] === undefined) delete o[q]; return o;
   }
-  const api = { COL, extract, pack, unpack, evaluate, rank, query, combos, favCombos, backtest, jinhak, cutGap, cutShift, trust, parsePaste, passFilter, isSpecial, isCollege, BINS, logit, inv, pKan };
+  /* 실시간 경쟁률의 모양. L: [[시각, 경쟁률]…], av: 예년 최종 평균, last: 마지막 발표 시각.
+     surge 마지막 구간의 속도가 앞의 어느 구간보다 두 배 넘게 빠르고 지금 값의 2할 넘게 늘었음, low 마지막 발표 6시간 전부터 예년의 절반 아래이거나 미달, even 그 밖. 기록 3번 미만이면 low만 본다.
+     확률은 바꾸지 않는다(과거 시간대별 경쟁률이 없어 얼마나 맞는지 잴 수 없음) */
+  function flow(L, av, last, now) {
+    if (!L || !L.length) return ''; const n = L.length, v = L[n - 1][1]; if (last && now > last - 216e5 && (v < 1 || av && v < av * .5)) return 'low';
+    if (n < 3) return ''; const r = L.slice(1).map((q, i) => (q[1] - L[i][1]) / Math.max(.25, (q[0] - L[i][0]) / 36e5)), e = r[n - 2], m = Math.max(0, ...r.slice(0, -1));
+    return e > 2 * m && v - L[n - 2][1] > v * .2 ? 'surge' : 'even';
+  }
+  const api = { flow, COL, extract, pack, unpack, evaluate, rank, query, combos, favCombos, backtest, jinhak, cutGap, cutShift, trust, parsePaste, passFilter, isSpecial, isCollege, BINS, logit, inv, pKan };
   root.JSEngine = api; if (typeof module !== 'undefined') module.exports = api;
 })(typeof window !== 'undefined' ? window : globalThis);
