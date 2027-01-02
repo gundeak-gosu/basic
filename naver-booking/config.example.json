@@ -1,0 +1,12 @@
+{
+  "url": "https://booking.naver.com/booking/6/bizes/업체번호/items/상품번호",
+  "targets": [
+    { "date": "2027-01-16", "from": "18:00", "to": "20:00" },
+    { "date": "2027-01-17", "from": "12:00", "to": "14:00" }
+  ],
+  "people": 2,
+  "autoSubmit": false,
+  "intervalSec": 60,
+  "openAt": null,
+  "ntfyTopic": null
+}
