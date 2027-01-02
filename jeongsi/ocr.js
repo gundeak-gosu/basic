@@ -8,9 +8,12 @@
     base = new URL(V, location.href).href; try { return await (worker = worker || mk()); } catch (e) { worker = null; throw e; }
   }
   /* 동영상은 여러 장면을 동시에 읽는다: 장면마다 판독기를 하나씩 빌려 쓰고 돌려준다 */
-  const SLOTS = /Mobi|Android|iPhone|iPad/.test(navigator.userAgent) ? 1 : Math.min(3, Math.max(1, (navigator.hardwareConcurrency || 2) - 1)), idle = [], wait = []; let made = 0;
-  async function borrow() { const first = await getWorker(); if (idle.length) return idle.pop(); if (made < SLOTS) { const n = made++; if (!n) return first; try { return await mk(); } catch (e) { made = 1e9; } } return new Promise(ok => wait.push(ok)); }
+  const MOB = /Mobi|Android|iPhone|iPad/.test(navigator.userAgent) || /Mac/.test(navigator.platform || '') && navigator.maxTouchPoints > 1, SLOTS = MOB ? ((navigator.deviceMemory || 4) >= 8 && (navigator.hardwareConcurrency || 2) >= 6 ? 2 : 1) : Math.min(3, Math.max(1, (navigator.hardwareConcurrency || 2) - 1)), idle = [], wait = []; let made = 0;
+  async function borrow() { if (idle.length) return idle.pop(); if (made < SLOTS) { const n = made++; try { const first = await getWorker(); return n ? await mk() : first; } catch (e) { made--; if (!made) throw e; } } return new Promise(ok => wait.push(ok)); }
   const giveBack = w => wait.length ? wait.shift()(w) : idle.push(w);
+  /* 한 장면이 90초 넘게 안 끝나면 그 판독기는 죽은 것으로 보고 버린 뒤 새로 만든다 */
+  async function drop(w) { made--; worker = null; try { w.terminate(); } catch (e) { /* 이미 죽음 */ } if (wait.length) { const ok = wait.shift(); borrow().then(ok, () => {}); } }
+  const LIMIT = 90000, late = (p, ms) => { let k; return Promise.race([p, new Promise((_, no) => { k = setTimeout(() => no(Object.assign(Error('늦음'), { late: 1 })), ms); })]).finally(() => clearTimeout(k)); };
   const canvas = (w, h) => { const c = document.createElement('canvas'); c.width = w; c.height = h; return c; };
 
   /* ── 진학사 점수 글꼴(일곱 획)을 획 단위로 읽기 ── */
@@ -74,7 +77,7 @@
     /* 파란 제목 띠 */
     let bs = -1, be = -1; for (let y = 0; y < H; y++) { let n = 0; for (let q = 0; q < W; q += 8) { const i = (y * W + q) * 4; if (d[i + 2] > 170 && d[i] < 90 && d[i + 2] - d[i] > 90) n++; } if (n > W / 8 * .6) { if (bs < 0) bs = y; be = y; } else if (bs >= 0 && y - be > 6) { if (be - bs > 30) break; bs = -1; } }
     const tall = be - bs > W * .1; if (root.__od) F.dbg = []; F.tab = bs >= 0 ? tabOf(d, W, H, be + 8, be + W * (tall ? .2 : .09)) : fc ? tabOf(d, W, H, 8, W * .2) : -1; if (F.tab < 0 && bs < 0 && pv) F.tab = pv.tab; F.pc = !!fc; if (pv) { pv.fc = fc; pv.w = w1; pv.h = h1; pv.tab = F.tab; }
-    const wk = await borrow(); try { return await readBody(wk, fc, c, x, d, F, W, H, bs, be, tall); } finally { giveBack(wk); }
+    const wk = await borrow(); try { const q = await late(readBody(wk, fc, c, x, d, F, W, H, bs, be, tall), root.__late || LIMIT); giveBack(wk); return q; } catch (e) { if (e.late) { drop(wk); return F; } giveBack(wk); throw e; }
   }
   async function readBody(wk, fc, c, x, d, F, W, H, bs, be, tall) {
     if (bs >= 0 && be - bs > 30) {
@@ -149,14 +152,21 @@
   /* ── 사진·녹화 → 화면들 ── */
   const small = (src, w, h) => { const c = canvas(64, 64), x = c.getContext('2d', { willReadFrequently: true }); x.drawImage(src, 0, 0, w, h, 0, 0, 64, 64); const d = x.getImageData(0, 0, 64, 64).data, o = new Uint8Array(4096); for (let i = 0; i < 4096; i++) o[i] = d[i * 4 + 1]; return o; };
   const diff = (a, b) => { let n = 0; for (let i = 0; i < 4096; i++) if (Math.abs(a[i] - b[i]) > 12) n++; return n / 4096; };
-  async function* frames(file, stat) {
+  /* 스크롤 영상: 앞에서 읽은 장면을 위아래로 밀어 겹쳐 보고, 새로 나온 부분이 적으면 건너뛴다. 안 겹치면(표만 바뀜, 다른 화면) 반드시 읽는다 */
+  const PH = 320, PW = 48; const tallPic = (src, w, h) => { const c = canvas(PW, PH), x = c.getContext('2d', { willReadFrequently: true }); x.imageSmoothingQuality = 'high'; x.drawImage(src, 0, 0, w, h, 0, 0, PW, PH); const d = x.getImageData(0, 0, PW, PH).data, o = new Uint8Array(PW * PH); for (let i = 0; i < o.length; i++) o[i] = d[i * 4 + 1]; return o; };
+  const OV = { top: .26, move: .3, px: 14, bad: .02 };
+  function seen(a, b) { /* 2 그대로, 1 밀면 겹침, 0 새 화면 */
+    const y0 = Math.round(PH * OV.top), M = Math.round(PH * OV.move), miss = (s, st) => { let n = 0, k = 0; for (let y = Math.max(y0, y0 + s); y < Math.min(PH, PH + s); y += st) { const p = y * PW, q = (y - s) * PW; for (let x = 0; x < PW; x++) { if (Math.abs(a[p + x] - b[q + x]) > OV.px) n++; k++; } } return n / k; };
+    if (miss(0, 1) < .006) return 2; let bs = 0, bm = 9; for (let s = -M; s <= M; s++) { const m = miss(s, 3); if (m < bm) { bm = m; bs = s; } } return miss(bs, 1) < OV.bad ? 1 : 0;
+  }
+  async function* frames(file, stat, ctl) {
     if (/^video\//.test(file.type) || /\.(mp4|mov|webm|mkv)$/i.test(file.name || '')) {
       const v = document.createElement('video'); v.muted = true; v.playsInline = true; v.preload = 'auto'; const url = URL.createObjectURL(file); v.src = url;
       try {
         await new Promise((ok, no) => { v.onloadeddata = ok; v.onerror = () => no(Error('이 브라우저가 못 여는 동영상 형식입니다. 크롬에서 열거나 화면 캡처 사진으로 올려 주세요.')); setTimeout(() => no(Error('동영상을 여는 데 너무 오래 걸립니다.')), 30000); });
         const seek = t => new Promise(ok => { const k = setTimeout(ok, 4000); v.onseeked = () => { clearTimeout(k); ok(); }; v.currentTime = t; });
-        if (!isFinite(v.duration)) { await seek(1e7); } const D = isFinite(v.duration) ? v.duration : v.currentTime; let last = null, n = 0; const step = Math.max(.5, D / 240);
-        for (let t = 0; t < D && n < 90; t += step) { await seek(Math.min(t + .05, Math.max(0, D - .05))); const s = small(v, v.videoWidth, v.videoHeight); if (last && diff(last, s) < .012) continue; last = s; n++; stat && stat(t / D); yield [v, v.videoWidth, v.videoHeight]; }
+        if (!isFinite(v.duration)) { await seek(1e7); } const D = isFinite(v.duration) ? v.duration : v.currentTime; let ref = []; const step = Math.max(.5, D / 1200);
+        for (let t = 0; t < D && !(ctl && ctl.stop); t += step) { if (document.hidden) await new Promise(ok => { const f = () => { if (!document.hidden) { document.removeEventListener('visibilitychange', f); ok(); } }; document.addEventListener('visibilitychange', f); }); await seek(Math.min(t + .05, Math.max(0, D - .05))); stat && stat(t / D); const s = tallPic(v, v.videoWidth, v.videoHeight); let n = 0; for (const r of ref) { n += seen(r, s); if (n > 1) break; } if (n > 1) continue; /* 같은 내용을 서로 다른 장면에서 두 번은 읽어야 잘못 읽은 숫자를 걸러 낸다 */ ref.unshift(s); ref.length = Math.min(3, ref.length); yield [v, v.videoWidth, v.videoHeight]; }
       } finally { URL.revokeObjectURL(url); v.removeAttribute('src'); }
     } else { let b; try { b = await createImageBitmap(file); } catch (e) { throw Error('사진으로 열 수 없는 파일입니다.'); } stat && stat(0); yield [b, b.width, b.height]; b.close(); }
   }
@@ -184,8 +194,10 @@
     /* 같은 칸 안에서 내 순서 (같은 칸의 위아래 경계가 다 보일 때만) */
     if (j.kan && j.rank) { let a = j.rank, b = j.rank; const same = k => k === +j.rank || R[k] && R[k].kan === +j.kan; while (same(a - 1)) a--; while (same(b + 1)) b++; if ((a === 1 || R[a - 1] && R[a - 1].kan) && R[b + 1] && R[b + 1].kan) { j.kanIdx = j.rank - a + 1; j.kanN = b - a + 1; } }
     const yk = d => (+d.slice(0, 2) < 9 ? 1 : 0) + d, ds = Object.keys(g.days).sort((a, b) => yk(a) < yk(b) ? -1 : 1); /* 1월이 12월보다 뒤 */ for (const d of ds) { const z = g.days[d], q = {}; for (const k in z) { const v = mode(z[k]); q[k] = k === 'zone' ? v : +v; } o.days[d] = q; }
-    const wd = ds.filter(d => o.days[d].last || o.days[d].kan), ld = wd[wd.length - 1]; if (ld) { const q = o.days[ld]; o.at = ld; if (q.kan && !j.kan) j.kan = q.kan; if (q.last) j.cut = q.last; if (q.zone && q.zone !== 'me') j.res = { first: '최초합격', add: '추가합격', out: '불합격' }[q.zone]; } const td = ds.filter(d => o.days[d].total).pop(); if (td) { j.total = o.days[td].total; o.at = o.at && yk(o.at) > yk(td) ? o.at : td; }
-    if (g.up.length) { const d = mode(g.up.map(q => q.d)); if (!o.at || yk(d) >= yk(o.at)) { o.at = d; j.total = mode(g.up.map(q => q.total)); } } if (g.sum.length) { const c = mode(g.sum.map(q => q.c2)), t = mode(g.sum.map(q => q.total)); if (c) j.cut = c; if (t) j.total = t; }
+    const own = { cut: j.cut, kan: j.kan }; const wd = ds.filter(d => o.days[d].last || o.days[d].kan), ld = wd[wd.length - 1]; if (ld) { const q = o.days[ld]; o.at = ld; if (q.kan && !j.kan) j.kan = q.kan; if (q.last) j.cut = q.last; if (q.zone && q.zone !== 'me') j.res = { first: '최초합격', add: '추가합격', out: '불합격' }[q.zone]; } const td = ds.filter(d => o.days[d].total).pop(); if (td) { j.total = o.days[td].total; o.at = o.at && yk(o.at) > yk(td) ? o.at : td; }
+    if (g.up.length) { const d = mode(g.up.map(q => q.d)); if (!o.at || yk(d) >= yk(o.at)) { o.at = d; j.total = mode(g.up.map(q => q.total)); } }
+    /* 날짜별 표를 끝까지 못 읽었으면(중간에 멈춤) 지난 날의 컷·칸수를 최신 값으로 쓰지 않는다 */ if (ld && yk(ld) < yk(o.at)) { j.cut = own.cut; j.kan = own.kan; delete j.res; }
+    if (g.sum.length) { const c = mode(g.sum.map(q => q.c2)), t = mode(g.sum.map(q => q.total)); if (c) j.cut = c; if (t) j.total = t; }
     const s = g.text.replace(/,/g, ''), lab = (re, mx) => { const m = re.exec(s); return m && +m[1] > 0 && +m[1] <= mx ? +m[1] : undefined; }; const seats = g.pc ? mode(g.hs) : lab(/모집\s?(?:인원|정원)[^\d\n]{0,12}(\d{1,3})\s?명?/, 400); if (seats) j.seats = seats; if (wd.length > 1) { const T = wd.filter(d => o.days[d].last).map(d => [d, o.days[d].last]); if (T.length > 1) o.tr = T; }
     for (const k in j) if (j[k] === null || j[k] === undefined || j[k] === '') delete j[k]; else if (k !== 'res' && k !== 'fill') j[k] = +j[k];
     o.found = Object.keys(j).length > 0 || ds.length > 0 || !!o.kr; return o;
@@ -216,11 +228,11 @@
       for (let q = 0; q < B.length; q++) { const v = B[q] && !E[q] ? 0 : 255; d[q * 4] = d[q * 4 + 1] = d[q * 4 + 2] = v; d[q * 4 + 3] = 255; } x.putImageData(im, 0, 0); await wk.setParameters({ tessedit_pageseg_mode: '6' }); out.push((await wk.recognize(c, {}, { text: true })).data.text); } }
     return out.join('\n');
   }
-  async function readAll(files, stat) {
+  async function readAll(files, stat, ctl) {
     const fs = [], err = []; let i = 0;
-    for (const f of files) { i++; const pv = {}, n0 = fs.length, run = new Set(); let bad = null, nd = 0; try { for await (const [s, w, h] of frames(f, p => stat && stat(i, files.length, p, fs.length))) { const at = n0 + nd++; fs[at] = null; /* 그림은 부르는 즉시 복사되므로 다음 장면으로 넘어가도 된다 */ const p = readFrame(s, w, h, pv).then(q => { q.t = fileTime(f); fs[at] = q; }, e => { bad = e; }).then(() => { run.delete(p); }); run.add(p); if (run.size >= SLOTS) await Promise.race(run); if (bad) throw bad; } while (run.size) await Promise.race(run); if (bad) throw bad; } catch (e) { err.push({ name: f.name || '파일', m: e.message || String(e) }); } await Promise.all(run); for (let k = fs.length - 1; k >= n0; k--) if (!fs[k]) fs.splice(k, 1);
-      /* 제목 띠가 안 보이는 장면: 앞뒤 장면의 학과가 같으면 그 학과 것이다 */
-      const S = fs.slice(n0), ttl = (a, d) => { for (let k = a; S[k]; k += d) if (nt(S[k].title).length >= 5) return S[k].title; return ''; }; S.forEach((q, k) => { if (nt(q.title).length < 5) { const a = ttl(k - 1, -1), b = ttl(k + 1, 1); if (a && (!b || sim(nt(a), nt(b)) > .72)) q.title = a; else if (!a && b && q.pc) q.title = b; } }); }
+    for (const f of files) { if (ctl && ctl.stop) break; i++; const pv = {}, n0 = fs.length, run = new Set(); let bad = null, nd = 0; try { for await (const [s, w, h] of frames(f, p => stat && stat(i, files.length, p, fs.length), ctl)) { const at = n0 + nd++; fs[at] = null; /* 그림은 부르는 즉시 복사되므로 다음 장면으로 넘어가도 된다 */ const p = readFrame(s, w, h, pv).then(q => { q.t = fileTime(f); fs[at] = q; }, e => { bad = e; }).then(() => { run.delete(p); }); run.add(p); if (run.size >= SLOTS) await Promise.race(run); if (bad) throw bad; } while (run.size) await Promise.race(run); if (bad) throw bad; } catch (e) { err.push({ name: f.name || '파일', m: e.message || String(e) }); } await Promise.all(run); for (let k = fs.length - 1; k >= n0; k--) if (!fs[k]) fs.splice(k, 1);
+      /* 제목 띠가 안 보이거나 스크롤로 반쯤 가려 엉뚱한 글자가 제목으로 읽힌 장면: 앞뒤 장면의 학과가 같으면 그 학과 것, 다르면 어느 쪽인지 모르므로 버린다 */
+      const S = fs.slice(n0), ok = q => nt(q.t0).length >= 5 && (!q.pc || /[가-힣A-Z]대(학교)?\s*([(\[\s]|$)/.test(q.t0)) /* 태블릿 화면은 제목에 대학 이름이 없다 */, ttl = (a, d) => { for (let k = a; S[k]; k += d) if (ok(S[k])) return S[k].t0; return ''; }; S.forEach(q => { q.t0 = q.title; }); if (S.length > 1) S.forEach((q, k) => { if (ok(q)) return; const a = ttl(k - 1, -1), b = ttl(k + 1, 1), empty = nt(q.t0).length < 5; if (a && b ? sim(nt(a), nt(b)) > .72 : (a || b) && q.pc) q.title = a || b; else if (a && !b && empty) q.title = a; else if (q.pc && a && b) Object.assign(q, { title: '', mine: null, rows: [], days: [], sum: null, up: null, kr: {} }); }); }
     return { groups: merge(fs), frames: fs.length, text: fs.map(f => f.title + '\n' + f.text).join('\n'), err };
   }
   /* PC에서 진학사 창을 공유해 두고, 화면이 바뀔 때마다 한 장씩 읽는다. 멈추면 그때까지 읽은 것을 합친다 */
