@@ -25,13 +25,16 @@
   /* ── 기기 연동 ── 열쇠(q.sy)는 my.enc 안에 있어 비밀번호로 연 기기만 갖는다. 서버(sync.php)에는 암호문만 간다 */
   const sy = { key: null, tok: '', v: -1, t: 0, err: '', busy: false, again: false, typed: 0 }; let syT;
   const later = ms => { clearTimeout(syT); syT = setTimeout(syncNow, ms); };
-  async function syncOn(q) { if (!q.sy || sy.key || !window.CompressionStream || !/^https?:$/.test(location.protocol)) return; sy.key = await crypto.subtle.importKey('raw', JSSync.un64(q.sy.k), 'AES-GCM', false, ['encrypt', 'decrypt']); sy.tok = q.sy.t; await syncNow(); }
+  async function syncOn(q) { if (!q.sy || sy.key || !window.CompressionStream || !/^https?:$/.test(location.protocol)) return; sy.key = await crypto.subtle.importKey('raw', JSSync.un64(q.sy.k), 'AES-GCM', false, ['encrypt', 'decrypt']); sy.tok = q.sy.t; sy.typed = 0; /* 비밀번호를 친 것 때문에 첫 맞춤이 늦어지면 뺀 학교가 되살아난 것처럼 보인다 */ await syncNow(); }
+  /* 이 기기에 아직 기록이 없으면 받아 온 뒤에 목록을 보여 준다. 서버가 느려도 8초까지만 기다린다 */
+  const syncFirst = q => Promise.race([syncOn(q).catch(() => {}), new Promise(r => setTimeout(r, 8000))]);
+  const waiting = () => sy.key && !st.sok ? '<div class="note" id="wt"><b>빼 둔 학교와 즐겨찾기를 아직 불러오지 못했습니다.</b> 연결되면 자동으로 나옵니다. 다시 빼지 않으셔도 됩니다.</div>' : '';
   async function syncNow() {
     if (!sy.key) return; clearTimeout(syT); if (sy.busy) { sy.again = true; return; }
     if (Date.now() - sy.typed < 4000) return later(4000); /* 글자를 치는 중에는 화면을 바꾸지 않는다 */
     sy.busy = true; sy.again = false; const was = sy.err, H = { 'X-Sync': sy.tok };
     try {
-      let r = await fetch('sync.php?v=' + sy.v, { headers: H, cache: 'no-store' }), x = r.ok && await r.json(), got = 0, owe = true; if (!r.ok) throw r.status;
+      let r = await fetch('sync.php?v=' + sy.v, { headers: H, cache: 'no-store' }), x = r.ok && await r.json(), got = st.sok ? 0 : 1, owe = true; if (!r.ok) throw r.status;
       for (let i = 0; i < 5; i++) {
         if (x.same) owe = sy.owe !== JSON.stringify(st.sy); else { const m = JSSync.merge(st, x.d ? await JSSync.unseal(sy.key, x.d) : {}); got += m.got; owe = m.owe; }
         if (!owe) { sy.v = x.v; break; }
@@ -115,15 +118,15 @@
   function gone() {
     const shown = new Set(R.schools.filter(u => u.adv > .15).map(u => u.uni)), G = {}, f = flt(), one = { gun: '모집군 필터', sido: '지역 필터', kind: '계열 필터', min: '최소 모집인원', q: '‘이 말이 든 학과만’ 필터', noWomen: '여대 제외', noCaution: '승선·보건·사범·예체능 제외' };
     for (const u of R.every) if (u.adv > .15 && !shown.has(u.uni)) { const g = G[u.uni] = G[u.uni] || { uni: u.uni, adv: u.adv, list: [] }; g.list.push(...u.list); }
-    return Object.values(G).sort((a, b) => b.adv - a.adv).map(g => {
-      if (st.hideU[g.uni]) return Object.assign(g, { why: '학교 전체를 뺐음', back: 1 }); const L = g.list.filter(e => !st.hide[e.id]); if (!L.length) return Object.assign(g, { why: '학과를 모두 뺐음' });
+    return Object.values(G).filter(g => g.list.some(e => !off(e))).sort((a, b) => b.adv - a.adv).map(g => { /* 직접 뺀 곳은 맨 아래 '제외한' 목록에만 둔다 */
+      const L = g.list.filter(e => !off(e));
       const miss = (e, k) => !E.passFilter(e, { [k]: f[k], rows }), w = Object.keys(one).filter(k => L.every(e => miss(e, k))), any = w.length ? w : Object.keys(one).filter(k => L.some(e => miss(e, k)));
       return Object.assign(g, { flt: 1, why: any.map(k => one[k] + (k === 'gun' ? ` (이 대학은 ${[...new Set(L.map(e => e.gun))].sort().join('·')}군)` : k === 'sido' ? ` (이 대학은 ${L[0].o.sido})` : '')).join(', ') });
     });
   }
   function goneBox() {
     const L = gone(); if (!L.length) return '';
-    const li = A => `<ul class="gn">${A.map(g => `<li><span><b>${esc(g.uni)}</b> <span class="sub">${esc(g.why)}</span></span>${g.back ? `<button class="btn g" data-showu="${esc(g.uni)}">다시 넣기</button>` : ''}</li>`).join('')}</ul>`;
+    const li = A => `<ul class="gn">${A.map(g => `<li><span><b>${esc(g.uni)}</b> <span class="sub">${esc(g.why)}</span></span></li>`).join('')}</ul>`;
     return `<div class="note" id="gn"><b>유리한데 아래 목록에 안 보이는 대학 ${L.length}곳</b>${li(L.slice(0, 5))}${L.length > 5 ? `<details><summary>나머지 ${L.length - 5}곳</summary>${li(L.slice(5))}</details>` : ''}${L.some(g => g.flt) ? '<button class="btn g" data-act="fclr">필터 모두 풀기</button>' : ''}</div>`;
   }
   /* 무엇을 계산했고 무엇이 빠졌는지 */
@@ -305,10 +308,10 @@
     try { const L = JSOcr.seatTable(await JSOcr.readTable([...files], (i, n) => prog('표를 읽는 중…', 20 + i / n * 70)), rows.filter(o => o.uni === st.cu)); cres = L.map(x => { const o = rows.find(y => y.id === x.id), carry = o.gun === '수시이월'; return { ...x, gun: carry ? st.cg || x.gun || '' : '', on: x.n > 0 && (!carry || !!(st.cg || x.gun)) && x.n !== o.seats && (!o.seats || x.n >= o.seats) }; }); } catch (e) { toast(e.message); } busy = null; draw();
   }
   function carry() {
-    const q = (st.cq || '').trim(), all = rows.filter(o => o.gun === '수시이월'), L = q ? all.filter(E.query(q, rows)) : all.filter(o => st.opens[o.id]), op = JSCarry.opens(st);
+    const q = (st.cq || '').trim(), all = rows.filter(o => o.gun === '수시이월'), L = q ? all.filter(E.query(q, rows)) : all.filter(o => st.opens[o.id] && !off({ id: o.id, o })), op = JSCarry.opens(st);
     return `<h2>수시이월로만 열리는 학과</h2><p class="sub">원래 정시 모집이 없다가 수시 미등록이 생기면 열리는 ${all.length}개 학과입니다. 모의지원에 늦게 나타나 보는 사람이 적습니다. 입학처의 <b>최종 모집인원 공지</b>에서 열린 학과를 찾아 군과 인원을 넣으면 추천 순위에 들어갑니다.</p>
     <p class="sub">아래 대학은 공지를 찾아 이미 넣어 두었습니다. 대학 이름을 누르면 학과별로 나옵니다.</p>
-    ${JSCarry.LIST.map(c => { const up = c.d.filter(x => x[2]), nw = up.filter(x => !x[1]), g1 = !c.gun; return `<details class="card kc" data-kc="${esc(c.uni)}"><summary><b>${esc(c.uni)}</b> <b>+${up.reduce((a, x) => a + x[2], 0)}명</b> <span class="sub">${up.length}개 학과${nw.length ? ` · 새로 열린 학과 ${nw.length}곳` : ''} · ${c.at} 공지</span></summary><p class="sub">합격 확률에 이미 반영했습니다. 확률이 높은 순서이고, 학과를 누르면 자세히 나옵니다.</p><div class="tw"><table><tr><th>학과</th>${g1 ? '<th>군</th>' : ''}<th class="n">당초</th><th class="n">이월</th><th class="n">최종</th><th class="n">합격</th></tr>${up.map(x => ({ x, e: find(JSCarry.id(c, x)) })).sort((a, b) => (b.e ? b.e.p : -1) - (a.e ? a.e.p : -1) || b.x[2] - a.x[2]).map(({ x, e }) => `<tr><td>${e ? `<button class="lk" data-id="${esc(e.id)}">${esc(x[0])}</button>` : esc(x[0])}${x[1] ? '' : ' <span class="tag acc">새로 열림</span>'}</td>${g1 ? `<td>${x[3]}</td>` : ''}<td class="n">${x[1]}</td><td class="n"><b>+${x[2]}</b></td><td class="n">${x[1] + x[2]}</td><td class="n">${e ? pc(e.p) : '–'}</td></tr>`).join('')}</table></div><p class="sub">${esc(c.note)} <a href="${esc(c.url)}" rel="noopener noreferrer" target="_blank">공지 보기</a></p></details>`; }).join('')}
+    ${JSCarry.LIST.filter(c => !st.hideU[c.uni]).map(c => { const up = c.d.filter(x => x[2]), vis = up.filter(x => !st.hide[JSCarry.id(c, x)]), hn = up.length - vis.length, nw = up.filter(x => !x[1]), g1 = !c.gun; return `<details class="card kc" data-kc="${esc(c.uni)}"><summary><b>${esc(c.uni)}</b> <b>+${up.reduce((a, x) => a + x[2], 0)}명</b> <span class="sub">${up.length}개 학과${nw.length ? ` · 새로 열린 학과 ${nw.length}곳` : ''} · ${c.at} 공지</span></summary><p class="sub">합격 확률에 이미 반영했습니다. 확률이 높은 순서이고, 학과를 누르면 자세히 나옵니다.${hn ? ` 빼 둔 학과 ${hn}개는 숨겼습니다.` : ''}</p><div class="tw"><table><tr><th>학과</th>${g1 ? '<th>군</th>' : ''}<th class="n">당초</th><th class="n">이월</th><th class="n">최종</th><th class="n">합격</th></tr>${vis.map(x => ({ x, e: find(JSCarry.id(c, x)) })).sort((a, b) => (b.e ? b.e.p : -1) - (a.e ? a.e.p : -1) || b.x[2] - a.x[2]).map(({ x, e }) => `<tr><td>${e ? `<button class="lk" data-id="${esc(e.id)}">${esc(x[0])}</button>` : esc(x[0])}${x[1] ? '' : ' <span class="tag acc">새로 열림</span>'}</td>${g1 ? `<td>${x[3]}</td>` : ''}<td class="n">${x[1]}</td><td class="n"><b>+${x[2]}</b></td><td class="n">${x[1] + x[2]}</td><td class="n">${e ? pc(e.p) : '–'}</td></tr>`).join('')}</table></div><p class="sub">${esc(c.note)} <a href="${esc(c.url)}" rel="noopener noreferrer" target="_blank">공지 보기</a></p></details>`; }).join('')}
     ${carryUp()}<label class="sub">대학·학과 검색<input type="search" id="cq" value="${esc(q)}" placeholder="충남대 & 전기"></label><p class="sub">${esc(QH)}</p>
     <div class="list">${L.slice(0, 40).map(o => { const p = op[o.id] || {}, m = JSCarry.M[o.id]; return `<div class="row ed"><span><span class="nm">${esc(o.uni)} ${esc(o.dep)}</span><span class="meta" style="display:block">나 ${f1(o.mine)}% / 예상컷 ${f1(o.nMid)}%${m ? ` · <b>${m.add ? `공지: ${m.gun}군 ${m.add}명 열림` : '공지: 올해 이월 없음'}</b>` : ''}</span></span><select aria-label="모집군" data-open="${esc(o.id)}" data-k="gun"><option value="">닫힘</option>${['가', '나', '다'].map(g => `<option ${p.gun === g ? 'selected' : ''}>${g}</option>`).join('')}</select><input type="number" min="1" aria-label="모집인원" placeholder="인원" data-open="${esc(o.id)}" data-k="seats" value="${esc(p.seats || '')}"></div>`; }).join('') || '<div class="empty">대학 이름을 검색하세요.</div>'}</div>
     <h3>기존 학과의 인원이 늘었다면</h3><p class="sub">학과를 눌러 ‘최종 모집인원’을 넣으세요. 진학사 등수 계산에는 그대로 반영되고, 분석기 확률에는 소폭만 반영됩니다. 인원이 늘면 지원자도 늘기 때문입니다.</p>
@@ -422,7 +425,7 @@
   }
   const cutTrend = t => { const a = t[0], b = t[t.length - 1], d = b[1] - a[1], k = t[Math.max(0, t.length - 4)], r = b[1] - k[1]; return `<p>최종컷 ${esc(a[0])} ${a[1]} → ${esc(b[0])} <b>${b[1]}</b> (${d >= 0 ? '+' : ''}${d.toFixed(2)})<br>${Math.abs(r) < .05 ? '최근 며칠은 거의 그대로입니다.' : r > 0 ? '<b class="c도전">최근에도 오르고 있어 더 밀릴 수 있습니다.</b>' : '<b class="c안정">최근 내려오고 있습니다.</b>'}</p>`; };
   function trend(l) { const a = l.filter(x => x.rank && x.total); if (a.length < 2) return '<p class="sub">두 번 이상 기록하면 흐름을 알려 줍니다.</p>'; const d = a[a.length - 1].rank / a[a.length - 1].total - a[0].rank / a[0].total; return `<p>${Math.abs(d) < .02 ? '내 위치가 거의 그대로입니다.' : d > 0 ? '<b class="c도전">위에서 사람이 들어와 밀리고 있습니다.</b>' : '<b class="c안정">위 사람이 빠져 올라가고 있습니다.</b>'}</p>`; }
-  function draw() { nav(); if (!rows) { st.tab = 'score'; nav(); app.innerHTML = scoreTab(); return; } head(); app.innerHTML = ({ rec, combo, up, watch, pyr, carry, score: scoreTab, why })[st.tab](); }
+  function draw() { nav(); if (!rows) { st.tab = 'score'; nav(); app.innerHTML = scoreTab(); return; } head(); app.innerHTML = waiting() + ({ rec, combo, up, watch, pyr, carry, score: scoreTab, why })[st.tab](); }
   const refresh = () => { calc(); save(); if (dlg.open && cur) open(cur, true); draw(); };
   const dl = (n, t) => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([t], { type: 'application/json' })); a.download = n; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000); };
 
@@ -464,13 +467,13 @@
     const s = document.getElementById('seed'); let d = null, k = null, syq = null; try { const q = await idb('readonly', x => x.get('d')); if (q && q.pk) d = q; k = await idb('readonly', x => x.get('k')); } catch (e) { /* 첫 실행 */ }
     if (s) { const q = JSON.parse(s.textContent); if (!d || !d.score || st.ver !== q.ver) d = adopt(q); }
     else { await vaultFetch(); if (vault && k) try { const q = await vaultOpen(k); opened = true; syq = q; if (!d || !d.score || st.ver !== q.ver) { d = adopt(q); await keep(q); } } catch (e) { /* 비밀번호가 바뀜: 다시 묻는다 */ } }
-    if (d) { rows = E.unpack(d.pk); score = d.score; calc(); } draw(); if (syq) syncOn(syq);
+    if (syq && !st.sok) await syncFirst(syq); if (d) { rows = E.unpack(d.pk); score = d.score; calc(); } draw(); if (syq) syncOn(syq);
   }
   document.addEventListener('submit', async e => {
     if (e.target.id !== 'vf') return; e.preventDefault(); const pw = $('#vp').value, rem = $('#vr').checked, btn = e.target.querySelector('button'); if (!pw) return toast('비밀번호를 넣어 주세요.');
     if (!window.DecompressionStream) return toast('이 브라우저는 오래되어 열 수 없습니다. 크롬을 업데이트해 주세요.');
     btn.disabled = true; btn.textContent = '여는 중…';
-    try { const key = await vaultKey(pw), q = adopt(await vaultOpen(key)); opened = true; syncOn(q).catch(() => {}); rows = E.unpack(q.pk); score = q.score; if (rem) { await keep(q); await idb('readwrite', x => x.put(key, 'k')).catch(() => {}); } calc(); st.tab = 'rec'; save(); draw(); scrollTo(0, 0); }
+    try { const key = await vaultKey(pw), q = adopt(await vaultOpen(key)); opened = true; btn.textContent = '빼 둔 학교와 즐겨찾기 불러오는 중…'; await syncFirst(q); rows = E.unpack(q.pk); score = q.score; if (rem) { await keep(q); await idb('readwrite', x => x.put(key, 'k')).catch(() => {}); } calc(); st.tab = 'rec'; save(); draw(); scrollTo(0, 0); }
     catch (x) { btn.disabled = false; btn.textContent = '열기'; toast('비밀번호가 맞지 않습니다.'); }
   });
   boot();
