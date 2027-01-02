@@ -64,7 +64,7 @@
   const trendPut = (id, t) => { const j = st.jin[id] = st.jin[id] || {}, l = t[t.length - 1], o = j.tr && j.tr[j.tr.length - 1]; if (!o || dk(l[0]) >= dk(o[0])) j.tr = t.slice(-12); };
   const keep = q => idb('readwrite', x => x.put({ pk: q.pk, score: q.score }, 'd')).catch(() => { /* 보관 실패해도 볼 수는 있음 */ });
 
-  const TABS = [['rec', '추천 순위'], ['combo', '3장 조합'], ['up', '진학사 올리기'], ['watch', '즐겨찾기'], ['carry', '수시이월'], ['score', '성적·파일'], ['why', '근거·한계']];
+  const TABS = [['rec', '추천 순위'], ['combo', '3장 조합'], ['up', '진학사 올리기'], ['watch', '즐겨찾기'], ['pyr', '대학 피라미드'], ['carry', '수시이월'], ['score', '성적·파일'], ['why', '근거·한계']];
   function nav() { $('#nav').innerHTML = TABS.map(([k, n]) => `<button role="tab" data-tab="${k}" aria-selected="${st.tab === k}">${n}</button>`).join(''); }
   function flt() { const f = st.f; return { gun: f.gun, sido: f.sido, kind: f.kind.length ? f.kind.concat('공통') : [], min: +f.min || 1, q: f.q, noWomen: f.noWomen, noCaution: f.noCaution, noSpecial: true, rows }; }
   /* 뺀 학과이거나 통째로 뺀 학교의 학과. 추천·유리한 대학·3장 조합 어디에도 넣지 않는다 */
@@ -209,6 +209,44 @@
     <div class="card"><h3 style="margin-top:0">기기 연동</h3><p id="sys">${syText()}</p><p class="sub">같은 비밀번호로 연 기기끼리 즐겨찾기, 고정, 제외한 학과, 진학사 숫자, 경쟁률 기록, 메모가 똑같이 맞춰집니다. 서버에는 암호로 잠근 내용만 보관합니다. 사진과 녹화는 보내지 않습니다.</p><div class="acts"><button class="btn g" data-act="sync">지금 맞추기</button></div></div>
     <div class="card"><h3 style="margin-top:0">백업</h3><p class="sub">만일을 대비해 기록을 파일로 내려받을 수 있습니다.</p><div class="acts"><button class="btn g" data-act="export">기록 내려받기</button><button class="btn g" data-act="import">기록 불러오기</button><button class="btn g" data-act="copy">즐겨찾기 글로 복사</button><button class="btn g" data-act="wipe">이 기기에서 모두 지우기</button></div></div>`;
   }
+  /* ── 대학 피라미드 ── 층은 인지도 중심(pyramid.js), 표시는 내 성적으로 닿는 정도 */
+  let pyS = null, pyR = null, pyU = '';
+  function pyBase() {
+    if (pyR === rows) return pyS; const u = {}; for (const o of rows) { if (!/^[가나다]$/.test(o.gun)) continue; const a = u[o.uni] = u[o.uni] || []; if (!E.isSpecial(o) && o.nMid > 0 && !/의예|치의|한의|약학|수의/.test(o.dep)) a.push([o.nMid, o.seats || 1]); }
+    pyR = rows; return pyS = JSPyr.build(Object.entries(u).map(([uni, a]) => { a.sort((x, y) => x[0] - y[0]); const t = a.reduce((m, x) => m + x[1], 0); let c = 0, cut = null; for (const x of a) { c += x[1]; if (c >= t / 2) { cut = x[0]; break; } } return { uni, cut }; }));
+  }
+  const PC = ['안정', '적정', '도전'], PM = { 안정: 1, 적정: 1, 도전: 1 };
+  /* 색만으로 구분하지 않게 모양도 다르게: 찬 원, 반 찬 원, 빈 원 */
+  const pyDot = (k, x, y) => `<g class="pd p${k}"><circle cx="${x}" cy="${y}" r="4.2"${k === '안정' ? ' class="f"' : ''}/>${k === '적정' ? `<path class="f" d="M${x} ${y - 4.2}A4.2 4.2 0 0 0 ${x} ${y + 4.2}Z"/>` : ''}</g>`, pyI = k => `<svg class="pi" width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">${pyDot(k, 6, 6)}</svg>`;
+  function pyMine() { const k = st.f.kind.length ? st.f.kind.concat('공통') : null, m = {}; for (const e of ev.list) { if (E.isSpecial(e.o) || off(e) || k && !k.includes(e.o.kind)) continue; (m[e.o.uni] = m[e.o.uni] || []).push(e); } for (const u in m) m[u].sort((a, b) => b.p - a.p); return m; }
+  function pySvg(T, M) {
+    const W = Math.max(300, Math.min((app.clientWidth || 900) - 32, 960)), big = W > 640, fs = big ? 14 : 12.5, lh = big ? 28 : 27, cx = document.createElement('canvas').getContext('2d'); cx.font = `600 ${fs}px sans-serif`;
+    const F = new Set(favs().map(e => e.o.uni)), name = JSPyr.disp, top = big ? 236 : 92, mk = u => { const b = M[u] && M[u][0]; return b && PM[b.cls] ? b.cls : ''; }, wd = x => cx.measureText(name(x.uni) + (F.has(x.uni) ? ' ★' : '')).width + (mk(x.uni) ? 14 : 0) + (big ? 20 : 12);
+    const at = (y, H) => top + (W - top) * Math.min(1, y / H); let H = 900, L;
+    for (let k = 0; k < 24; k++) { let y = 6; L = T.map(t => { const y0 = y; y += 22; const ln = []; let c = [], w = 0; for (const x of t) { const q = wd(x); if (c.length && w + q > at(y, H) - (big ? 34 : 20)) { ln.push([c, w, y]); y += lh; c = []; w = 0; } c.push([x, q]); w += q; } ln.push([c, w, y]); y += lh + 7; return { y0, y1: y, ln }; }); if (Math.abs(y - H) < 1) break; H = (H + y) / 2; }
+    H = L[L.length - 1].y1; const mid = W / 2, pt = y => at(y, H) / 2;
+    return `<svg class="py" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="group" aria-label="대학 피라미드 ${T.length}층">${L.map((l, i) => `<path class="pb" style="--k:${Math.round(40 - 27 * i / (T.length - 1))}%" d="M${mid - pt(l.y0)} ${l.y0}H${mid + pt(l.y0)}L${mid + pt(l.y1 - 3)} ${l.y1 - 3}H${mid - pt(l.y1 - 3)}Z"/><text class="pl" x="${mid}" y="${l.y0 + 16}" text-anchor="middle">${i + 1}층 · ${T[i].length}곳</text>${l.ln.map(([c, w, y]) => { let x = mid - w / 2; return c.map(([u, q]) => { const k = mk(u.uni), g = `<g class="pn${k ? '' : ' no'}${pyU === u.uni ? ' on' : ''}" data-pu="${esc(u.uni)}" role="button" tabindex="0" aria-label="${esc(name(u.uni))} ${k || (M[u.uni] ? '지금은 어려움' : '계산되는 학과 없음')}"><title>${esc(u.uni)} · ${i + 1}층 · ${k ? `가장 높은 확률 ${pc(M[u.uni][0].p)} ${k}` : M[u.uni] ? `가장 높은 확률 ${pc(M[u.uni][0].p)}` : '고른 계열에서 계산되는 학과 없음'}</title><rect x="${x + 1}" y="${y + 1}" width="${q - 2}" height="${lh - 2}" rx="6"/>${k ? pyDot(k, x + (big ? 15 : 11), y + lh / 2) : ''}<text x="${x + q / 2 + (k ? 7 : 0)}" y="${y + lh / 2 + fs * .36}" text-anchor="middle" font-size="${fs}">${esc(name(u.uni))}${F.has(u.uni) ? ' ★' : ''}</text></g>`; x += q; return g; }).join(''); }).join('')}`).join('')}</svg>`;
+  }
+  const pyBtn = e => `<button class="lk" data-id="${esc(e.id)}">${esc(JSPyr.disp(e.o.uni))} ${esc(e.o.dep)}</button> <span class="c${e.cls}">${pc(e.p)}</span>`;
+  function pyOne(P, M) {
+    if (!pyU) return ''; const i = P.T.findIndex(t => t.some(x => x.uni === pyU)); if (i < 0) return ''; const x = P.T[i].find(x => x.uni === pyU), L = M[pyU] || [], n = v => Math.round(v);
+    return `<div class="card" id="pu"><h3 class="t0">${esc(pyU)} <span class="sub">${i + 1}층 · ${x.v.toFixed(0)}점</span></h3><p class="sub">통용 묶음 ${n(x.g)} · 평판 ${n(x.p)} · 브랜드 ${n(x.b)} · 대학평가 ${n(x.ev)} · 합격선 ${n(x.s)} (각 100점 만점)</p>${L.length ? `<p>지원할 수 있는 ${L.length}개 학과 중 확률이 높은 순서입니다.</p>` : '<p>고른 계열에서 지금 성적으로 계산되는 학과가 없습니다.</p>'}</div>${L.length ? `<div class="list">${L.slice(0, 6).map((e, k) => row(e, k + 1)).join('')}</div>` : ''}`;
+  }
+  function pyr() {
+    const P = pyBase(), M = pyMine(), hit = c => P.T.findIndex(t => t.some(x => (M[x.uni] || []).some(e => e.cls === c))), say = PC.map(c => [c, hit(c)]).filter(x => x[1] >= 0);
+    return `<h2>대학 피라미드</h2><p class="sub">성적보다 <b>인지도</b>를 크게 보고 쌓은 층입니다. 이름 앞 표시는 ${st.f.kind.length ? esc(st.f.kind.join('·')) + ' 계열' : '전체 계열'}에서 지금 성적으로 가장 붙기 쉬운 학과의 판정입니다.</p>
+    <div class="card"><p class="pg0">${say.map(([c, i]) => `<span>${pyI(c)} <b class="c${c}">${c}</b>으로 닿는 가장 높은 층 <b>${i + 1}층</b></span>`).join('')}</p></div>
+    <p class="sub lg">${PC.map(c => `<span>${pyI(c)} ${c}</span>`).join('')}<span>표시 없음: 지금은 어렵거나 계산되는 학과가 없음</span><span>★ 즐겨찾기</span></p>
+    ${pySvg(P.T, M)}<p class="sub">이름을 누르면 아래에 점수와 지원할 수 있는 학과가 나옵니다.</p>${pyOne(P, M)}
+    <h3>층마다 닿는 학과</h3><div class="tw"><table><tr><th>층</th><th class="n">안정</th><th class="n">적정</th><th class="n">도전</th><th>붙기 쉬운 곳</th></tr>${P.T.map((t, i) => { const A = t.flatMap(x => M[x.uni] || []), c = k => A.filter(e => e.cls === k).length, B = t.map(x => (M[x.uni] || [])[0]).filter(e => e && PM[e.cls]).sort((a, b) => b.p - a.p).slice(0, 3); return `<tr><td>${i + 1}층</td>${PC.map(k => `<td class="n">${c(k) || '–'}</td>`).join('')}<td>${B.map(pyBtn).join('<br>') || '<span class="sub">없음</span>'}</td></tr>`; }).join('')}</table></div>
+    <details class="card"><summary><b>점수는 이렇게 매겼습니다</b></summary><ul class="ck"><li><b>인지도 65점</b>: 입시에서 통용되는 대학 묶음 30, QS 2027의 학문적 평판과 고용성과 20, 브랜드평판 순위(2026년 10~12월 평균) 15</li><li><b>대학평가 15점</b>: 중앙일보 2026 종합 점수, QS 2027 세계 순위</li><li><b>합격선 20점</b>: 고속성장분석기 예상컷의 가운데값(의약학 제외)</li></ul><p class="sub">통용 묶음과 캠퍼스가 본교 인지도를 물려받는 정도는 공식 지표가 아니라 이 도구의 판단입니다. 한두 점 차이는 의미가 없으니 바로 위아래 층은 비슷하다고 보세요. 학과에 따라 순서가 크게 달라질 수 있습니다. 합격 확률과 추천 순위에는 이 점수를 쓰지 않습니다.</p></details>
+    <details class="card"><summary><b>전체 점수표</b></summary><div class="tw"><table><tr><th>대학</th><th class="n">층</th><th class="n">점수</th><th class="n">묶음</th><th class="n">평판</th><th class="n">브랜드</th><th class="n">평가</th><th class="n">합격선</th></tr>${P.T.map((t, i) => t.map(x => `<tr><td>${esc(JSPyr.disp(x.uni))}</td><td class="n">${i + 1}</td><td class="n"><b>${x.v.toFixed(0)}</b></td>${[x.g, x.p, x.b, x.ev, x.s].map(v => `<td class="n">${Math.round(v)}</td>`).join('')}</tr>`).join('')).join('')}</table></div></details>
+    ${Object.entries(P.apart).map(([k, a]) => `<p class="sub"><b>${esc(k)}</b> (피라미드에서 뺌): ${a.map(x => esc(JSPyr.disp(x.uni))).join(', ')}</p>`).join('')}<p class="sub">카이스트, 포스텍 등 과학기술원은 가·나·다군 밖이라 넣지 않았습니다.</p>`;
+  }
+  const pyPick = u => { pyU = u; const y = scrollY; draw(); scrollTo(0, y); const c = $('#pu'); if (c) c.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); };
+  document.addEventListener('click', e => { const g = e.target.closest && e.target.closest('[data-pu]'); if (g) pyPick(g.dataset.pu); });
+  document.addEventListener('keydown', e => { const g = e.target.closest && e.target.closest('[data-pu]'); if (g && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); pyPick(g.dataset.pu); } });
+  let pyW = innerWidth; addEventListener('resize', () => { if (st.tab === 'pyr' && innerWidth !== pyW) { pyW = innerWidth; draw(); } });
   /* ── 진학사 화면 올리기 ── */
   let busy = null, res = null, liveS = null, cres = null;
   const UPBTN = (act, t, g) => `<button class="btn${g ? ' g' : ''}" data-act="${act}">${t}</button>`;
@@ -383,7 +421,7 @@
   }
   const cutTrend = t => { const a = t[0], b = t[t.length - 1], d = b[1] - a[1], k = t[Math.max(0, t.length - 4)], r = b[1] - k[1]; return `<p>최종컷 ${esc(a[0])} ${a[1]} → ${esc(b[0])} <b>${b[1]}</b> (${d >= 0 ? '+' : ''}${d.toFixed(2)})<br>${Math.abs(r) < .05 ? '최근 며칠은 거의 그대로입니다.' : r > 0 ? '<b class="c도전">최근에도 오르고 있어 더 밀릴 수 있습니다.</b>' : '<b class="c안정">최근 내려오고 있습니다.</b>'}</p>`; };
   function trend(l) { const a = l.filter(x => x.rank && x.total); if (a.length < 2) return '<p class="sub">두 번 이상 기록하면 흐름을 알려 줍니다.</p>'; const d = a[a.length - 1].rank / a[a.length - 1].total - a[0].rank / a[0].total; return `<p>${Math.abs(d) < .02 ? '내 위치가 거의 그대로입니다.' : d > 0 ? '<b class="c도전">위에서 사람이 들어와 밀리고 있습니다.</b>' : '<b class="c안정">위 사람이 빠져 올라가고 있습니다.</b>'}</p>`; }
-  function draw() { nav(); if (!rows) { st.tab = 'score'; nav(); app.innerHTML = scoreTab(); return; } head(); app.innerHTML = ({ rec, combo, up, watch, carry, score: scoreTab, why })[st.tab](); }
+  function draw() { nav(); if (!rows) { st.tab = 'score'; nav(); app.innerHTML = scoreTab(); return; } head(); app.innerHTML = ({ rec, combo, up, watch, pyr, carry, score: scoreTab, why })[st.tab](); }
   const refresh = () => { calc(); save(); if (dlg.open && cur) open(cur, true); draw(); };
   const dl = (n, t) => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([t], { type: 'application/json' })); a.download = n; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000); };
 
