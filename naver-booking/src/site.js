@@ -7,10 +7,12 @@ const SEL = {
   day: '.calendar_date',
   time: '.btn_time',
 };
-const NEXT_LABEL = /^\s*(다음|다음 단계|예약하기)\s*$/;
+// "예약하기"는 누르는 즉시 신청될 수 있으므로 '다음'이 아니라 최종 신청 버튼으로 다룬다.
+const NEXT_LABEL = /^\s*(다음|다음 단계)\s*$/;
 const SUBMIT_LABEL = /예약\s*(신청|확정)?하기/;
 const PAY_LABEL = /결제/;
-const DONE_TEXT = /예약(이|을)?\s*(신청\s*)?(완료|확정)(되었|됐|했|하였)|예약\s*신청이\s*완료/;
+// "예약 신청이 완료되면 …" 같은 안내 문구와 구별하려고 과거형 문장만 인정한다.
+const DONE_TEXT = /예약\s*(신청)?\s*(이|을)?\s*(완료|확정)\s*(되었|됐|했|하였)(습니다|어요)/;
 const OFF = /unselectable|disabled|closed|sold_?out|dimmed/i;
 
 // 사람이 직접 처리해야 하는 상황. 우회하지 않고 멈춘다.
@@ -97,6 +99,7 @@ async function setPeople(page, people) {
   const plus = page.getByRole('button', { name: /플러스|증가|더하기|추가|^\+$/ }).first();
   const minus = page.getByRole('button', { name: /마이너스|감소|빼기|^[-−]$/ }).first();
   const fail = () => { throw new NeedsHuman(`인원을 ${people}명으로 맞추지 못했습니다. 직접 선택해 주세요.`); };
+  await plus.waitFor({ timeout: 5000 }).catch(() => {}); // 시간을 고른 뒤 늦게 나타날 수 있다
   if (!(await plus.count()) || !(await minus.count())) fail();
   const handle = await minus.elementHandle();
   // +와 - 버튼을 함께 담은 가장 작은 상자 안의 숫자가 현재 인원이다.
@@ -128,6 +131,7 @@ async function book(page, slot, { people, autoSubmit, beforeSubmit }) {
   await setPeople(page, people);
 
   const next = visibleButton(page, NEXT_LABEL);
+  await next.waitFor({ timeout: 5000 }).catch(() => {});
   if (await next.count()) {
     if (!(await next.isEnabled())) throw new NeedsHuman(`${fmt(slot.minutes)} 자리를 골랐지만 추가로 선택할 항목이 있습니다.`);
     await next.click();

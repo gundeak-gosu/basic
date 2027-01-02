@@ -10,7 +10,7 @@ test('설정 검증', () => {
     { url: 'https://example.com/items/1' }, { url: 'https://booking.naver.com/booking/6/bizes/1' },
     { targets: [] }, { targets: [{ date: '2027-02-30', from: '18:00', to: '20:00' }] },
     { targets: [{ date: '2027-01-16', from: '20:00', to: '18:00' }] },
-    { intervalSec: 1 }, { people: 0 }, { openAt: '내일' }, { autoSubmit: 'false' }, { ntfyTopic: 'a/b' },
+    { intervalSec: 29 }, { intervalSec: 3e6 }, { people: 0 }, { openAt: '내일' }, { autoSubmit: 'false' }, { ntfyTopic: 'a/b' },
   ]) assert.throws(() => validateConfig({ ...ok, ...bad }), /config\.json/, JSON.stringify(bad));
 });
 

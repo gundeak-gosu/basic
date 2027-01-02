@@ -8,7 +8,7 @@
     "login": "node src/main.js login",
     "check": "node src/main.js check",
     "watch": "node src/main.js watch",
-    "test": "node --test test/*.test.js"
+    "test": "node --test"
   },
   "engines": { "node": ">=20" },
   "dependencies": { "playwright": "1.63.0" }

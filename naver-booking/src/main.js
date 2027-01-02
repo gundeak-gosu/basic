@@ -72,7 +72,7 @@ async function watch(config) {
     for (;;) {
       const targets = config.targets.filter((t) => t.date >= todayKst());
       if (!targets.length) { await notify(config, '원하는 날짜가 모두 지나서 종료합니다.'); return; }
-      let slot = null; let target;
+      let slot = null; let target; let failed = false;
       try {
         for (target of targets) {
           ({ slot } = await findSlot(page, config.url, target));
@@ -82,6 +82,7 @@ async function watch(config) {
         failures = 0;
       } catch (e) {
         if (e instanceof NeedsHuman || page.isClosed() || ++failures >= 5) throw e;
+        failed = true;
         log(`확인 실패(${failures}/5): ${e.message.split('\n')[0]}`);
       }
       if (slot) {
@@ -96,7 +97,7 @@ async function watch(config) {
         await pause('마지막 신청 버튼은 직접 눌러주세요.');
         return;
       }
-      log(`빈자리 없음. ${config.intervalSec}초 뒤 다시 확인합니다.`);
+      log(`${failed ? '' : '빈자리 없음. '}${config.intervalSec}초 뒤 다시 확인합니다.`);
       await sleep(config.intervalSec * 1000);
     }
   } catch (e) {

@@ -1,5 +1,6 @@
 // 브라우저와 무관한 순수 로직: 설정 검증, 시간 해석, 자리 고르기.
 const MIN_INTERVAL_SEC = 30;
+const MAX_INTERVAL_SEC = 86400; // 너무 크면 setTimeout 이 넘쳐 쉬지 않고 반복하게 된다
 const HOSTS = ['booking.naver.com', 'm.booking.naver.com'];
 
 const toMinutes = (hhmm) => {
@@ -42,7 +43,7 @@ function validateConfig(raw, { hosts = HOSTS } = {}) {
 
   if (c.people !== null && !(Number.isInteger(c.people) && c.people > 0)) errors.push('people: 1 이상의 정수 또는 null 이어야 합니다.');
   if (typeof c.autoSubmit !== 'boolean') errors.push('autoSubmit: true 또는 false 여야 합니다.');
-  if (!(Number.isFinite(c.intervalSec) && c.intervalSec >= MIN_INTERVAL_SEC)) errors.push(`intervalSec: ${MIN_INTERVAL_SEC}초 이상이어야 합니다.`);
+  if (!(Number.isFinite(c.intervalSec) && c.intervalSec >= MIN_INTERVAL_SEC && c.intervalSec <= MAX_INTERVAL_SEC)) errors.push(`intervalSec: ${MIN_INTERVAL_SEC}초 이상 ${MAX_INTERVAL_SEC}초 이하여야 합니다.`);
   if (c.openAt !== null && parseKst(c.openAt) === null) errors.push('openAt: "YYYY-MM-DD HH:MM"(한국 시간) 또는 null 이어야 합니다.');
   if (c.ntfyTopic !== null && !/^[\w-]{1,64}$/.test(c.ntfyTopic)) errors.push('ntfyTopic: 영문·숫자·-·_ 만 쓸 수 있습니다.');
 
