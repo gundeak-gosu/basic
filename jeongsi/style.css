@@ -45,3 +45,5 @@ dialog{border:0;padding:0;background:var(--bg);color:var(--ink);width:min(760px,
 .kn{display:inline-flex;gap:2px;vertical-align:middle}.kn i{width:9px;height:14px;border-radius:2px;background:var(--riskb)}.kn i.on{background:var(--acc)}.note .lk{padding:4px 0}
 .ru{flex:1;min-width:0;padding:12px 10px;display:flex;flex-direction:column;gap:2px}#toast{width:max-content}#toast.on{pointer-events:auto}#toast button{margin-left:6px;border:1px solid currentColor;border-radius:6px;background:none;color:inherit;font:inherit;font-weight:700;padding:3px 9px;cursor:pointer}
 .gn{list-style:none;margin:8px 0;padding:0}.gn li{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:6px 0;border-top:1px solid var(--line)}.gn .btn{flex:none}
+.cg.of{margin:12px 0}
+.ou{margin:16px 0}.ou h3{margin:0 0 6px;font-size:16px}.ou>.btn{margin-top:6px}
