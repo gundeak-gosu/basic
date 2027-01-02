@@ -202,6 +202,17 @@
     for (const r of R) { const ks = r.t.filter(Boolean).map(e => e.id); if (ks.filter(k => (used[k] || 0) >= 2).length || out.some(o => o.t.filter((e, i) => e && r.t[i] && e.id === r.t[i].id).length >= 2)) continue; ks.forEach(k => used[k] = (used[k] || 0) + 1); out.push(r); if (out.length >= opt.top) break; }
     return out;
   }
+  /* 즐겨찾기만으로 만드는 3장: 거르지 않고 모든 경우를 견준다. pin = {가: id} 는 꼭 쓸 학과 */
+  function favCombos(L, opt, pin) {
+    opt = Object.assign({ fail: 2 }, opt); pin = pin || {};
+    const g = ['가', '나', '다'].map(k => { const a = L.filter(e => e.gun === k), x = a.filter(e => e.id === pin[k]); return x.length ? x : a.length ? a : [null]; }), R = [];
+    for (const a of g[0]) for (const b of g[1]) for (const c of g[2]) {
+      const t = [a, b, c].filter(Boolean).sort((x, y) => y.v - x.v); if (!t.length) continue;
+      let q = 1, E = 0; for (const e of t) { E += q * e.p * e.v; q *= 1 - e.p; }
+      R.push({ t: [a, b, c], E: E - q * opt.fail, fail: q, all: 1 - q, safe: t.some(e => e.cls === '안정' && !e.hak && !e.bad) });
+    }
+    return R.sort((x, y) => y.safe - x.safe || y.E - x.E);
+  }
   /* 진학사 화면 글자 붙여넣기 → 칸 채우기 (라벨을 찾아 바로 뒤 숫자를 읽음, 반드시 사람이 확인) */
   function parsePaste(t) {
     const s = t.replace(/,/g, '').replace(/[ \t ]+/g, ' '), o = {}; const g = (...L) => { for (const l of L) { const m = new RegExp(l + '[^\\d\\n]{0,14}\\n?[^\\d\\n]{0,8}(\\d+(?:\\.\\d+)?)').exec(s); if (m) return +m[1]; } return undefined; };
@@ -211,6 +222,6 @@
     o.last = g('최종\\s?합격?', '추가\\s?합격?', '추합'); o.cut = g('최종\\s?컷'); const k = /(\d)\s?칸/.exec(s); if (k) o.kan = +k[1];
     o.fill = many('충원율', '충원\\s?률'); o.comp = many('경쟁률'); for (const q in o) if (o[q] === undefined) delete o[q]; return o;
   }
-  const api = { COL, extract, pack, unpack, evaluate, rank, query, combos, backtest, jinhak, cutGap, cutShift, trust, parsePaste, passFilter, isSpecial, isCollege, BINS, logit, inv, pKan };
+  const api = { COL, extract, pack, unpack, evaluate, rank, query, combos, favCombos, backtest, jinhak, cutGap, cutShift, trust, parsePaste, passFilter, isSpecial, isCollege, BINS, logit, inv, pKan };
   root.JSEngine = api; if (typeof module !== 'undefined') module.exports = api;
 })(typeof window !== 'undefined' ? window : globalThis);
