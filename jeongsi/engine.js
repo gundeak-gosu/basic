@@ -32,7 +32,7 @@
   function train(rows, upto) {
     const main = rows.filter(o => '가나다'.includes(o.gun) && o.gun.length === 1 && !isSpecial(o));
     const T = upto === undefined ? 5 : upto;
-    const X = main.map(o => o.h.slice().reverse().map(v => ok(v) ? logit(v) : NaN)); /* 2021→2025 */
+    const X = main.map(o => o.h.slice().reverse().map(v => ok(v) ? logit(v) : NaN)); /* 2022→2026학년도 */
     const cum = [0, 0, 0, 0, 0];
     for (let y = 1; y < 5; y++) cum[y] = cum[y - 1] + median(X.map(x => x[y] - x[y - 1]).filter(isFinite));
     const Y = X.map(x => x.map((v, y) => v - cum[y]));
@@ -50,7 +50,7 @@
     const a = res[b]; if (!a || a.length < 20) return null;
     let s = 0; for (const q of QS) s += tail(a, -margin + q * .12); return s / QS.length;
   }
-  /* 2025학년도 결과를 가리고 예측 → 실제와 비교 */
+  /* 2026학년도 결과를 가리고 예측 → 실제와 비교 */
   function backtest(rows) {
     const M = train(rows, 4), dec = Array.from({ length: 10 }, () => ({ n: 0, p: 0, a: 0 })); let br = 0, N = 0;
     for (let i = 0; i < M.main.length; i++) { const o = M.main[i], act = M.Y[i][4], pr = M.pred(M.Y[i], 4); if (!isFinite(act) || !isFinite(pr)) continue;
