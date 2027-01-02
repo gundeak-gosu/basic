@@ -41,7 +41,7 @@
     for (let t = 2; t < T; t++) main.forEach((o, i) => { const e = Y[i][t] - pred(Y[i], t); if (isFinite(e)) res[bin(o.seats)].push(e); });
     res.forEach(a => a.sort((a, b) => a - b));
     /* 마지막 해를 숨기고 맞혀보는 검증 */
-    return { main, Y, pred, res };
+    return { main, Y, pred, res, cum };
   }
   const tail = (a, x) => { let lo = 0, hi = a.length; while (lo < hi) { const m = (lo + hi) >> 1; if (a[m] < x) lo = m + 1; else hi = m; } return 1 - lo / a.length; };
   const QS = [-1.28, -.52, 0, .52, 1.28];
@@ -115,9 +115,17 @@
   const CAUTION = [[/승선|해사|항해|기관시스템|해양경찰|해양플랜트운영/, '승선·해사 계열: 신체검사·의무승선/기숙 생활 여부를 요강에서 확인'], [/항공운항|비행/, '조종 계열: 신체검사 기준과 높은 비행교육비 확인'], [/간호|물리치료|임상병리|방사선|치위생|작업치료|응급구조/, '보건 계열: 적성·실습 여부 고려'], [/교육과$|교육학과|교육전공|교육과\(/, '사범 계열: 면접·교직 인적성 반영 여부 확인'], [/체육|무용|미술|디자인|음악|연기|영상|예술/, '실기·포트폴리오 반영 여부 확인'], [/야간/, '야간 과정']];
   const caution = o => CAUTION.filter(c => c[0].test(o.dep)).map(c => c[1]);
 
+  /* 대학 치우침: 3년 내내 예상보다 합격선이 높게 나온 대학은 그만큼(60%) 합격선을 올려 잡는다. 분석기 예상이 이미 움직인 몫은 뺀다.
+     2026학년도를 가리고 확인: 그런 대학의 예측 49% → 46%, 실제 45%. 낮게 나온 대학은 확률을 올려 주지 않는다 */
+  function uniBias(M) {
+    const G = {}, c = []; M.main.forEach((o, i) => { const g = G[o.uni] = G[o.uni] || { y: {}, a: [] }; for (let t = 2; t < 5; t++) { const e = M.Y[i][t] - M.pred(M.Y[i], t); if (isFinite(e)) (g.y[t] = g.y[t] || []).push(e); } const d = ok(o.nMid) ? logit(o.nMid) - M.cum[4] - M.pred(M.Y[i], 5) : NaN; if (isFinite(d)) { g.a.push(d); c.push(d); } });
+    const c0 = median(c), B = {};
+    for (const u in G) { const g = G[u], y = Object.values(g.y), m = y.map(median), n = y.reduce((a, x) => a + x.length, 0); if (y.length < 3 || n < 9 || !m.every(v => v < -.02)) continue; const moved = g.a.length ? Math.min(0, median(g.a) - c0) : 0, v = -Math.min(0, .6 * (median(m) * n / (n + 8) - moved)); if (v > .02) B[u] = Math.min(.35, v); }
+    return B;
+  }
   /* 전체 평가. st: {opens:{id:{gun,seats}}, seats:{id:n}, jin:{id:{...}}, wJ, pref:{uni:±}} */
   const memo = new WeakMap();
-  function learned(rows) { let m = memo.get(rows); if (!m) { m = { M: train(rows), bt: backtest(rows) }; m.cal = calibrator(m.bt); memo.set(rows, m); } return m; }
+  function learned(rows) { let m = memo.get(rows); if (!m) { m = { M: train(rows), bt: backtest(rows) }; m.cal = calibrator(m.bt); m.ub = uniBias(m.M); memo.set(rows, m); } return m; }
   /* 검증에서 '예측보다 덜 붙은' 확률대는 실제 비율만큼 낮춘다(올려 주지는 않음) */
   function calibrator(bt) { const P = [[0, 0]]; let last = 0; for (const b of bt.bins) { if (!(b.n > 50)) continue; last = Math.max(last, Math.min(b.a, b.p)); P.push([b.p, last]); } P.push([1, 1]); return p => { for (let i = 1; i < P.length; i++) if (p <= P[i][0]) { const [a, u] = P[i - 1], [b, v] = P[i]; return u + (v - u) * (p - a) / (b - a || 1); } return p; }; }
   /* 환산식 대조 결과. st.chk['대학|식'] = [등급, 설명]. 3 진학사 환산점수와 일치, 2 모집요강과 일치, 1 기사·작년 요강으로만 확인, 0 확인 못 함 */
@@ -134,15 +142,15 @@
       if (!'가나다'.includes(gun) || gun.length !== 1) continue;
       if (/제외|오류/.test(o.verdict) || !ok(o.mine) || o.score === null || o.sMid === null) continue;
       if (!(o.sHi > o.sMid && o.sMid > o.sLo) || !ok(o.nMid)) continue;
-      const z = (o.score - o.sMid) / (o.score >= o.sMid ? o.sHi - o.sMid : o.sMid - o.sLo) * .8416, gz = CS.g && ok(o.nHi) && o.nHi < o.nMid ? CS.g / (logit(o.nMid) - logit(o.nHi)) * .8416 : 0, pa = phi(z + shift * 1.5 - gz);
-      const margin = logit(o.nMid) + shift - CS.g - logit(o.mine), hist = o.h.filter(ok), hh = o.h.slice(0, 2).some(ok);
+      const z = (o.score - o.sMid) / (o.score >= o.sMid ? o.sHi - o.sMid : o.sMid - o.sLo) * .8416, up = CS.g + (K.ub[o.uni] || 0), gz = CS.g && ok(o.nHi) && o.nHi < o.nMid ? CS.g / (logit(o.nMid) - logit(o.nHi)) * .8416 : 0, pa = phi(z + shift * 1.5 - gz);
+      const margin = logit(o.nMid) + shift - up - logit(o.mine), hist = o.h.filter(ok), hh = o.h.slice(0, 2).some(ok);
       const pr = pHist(M.res, Math.max(1, seats), margin, hh); if (pr === null) continue; const pe = K.cal(pr);
       let p0 = .35 * (pa < .5 ? pa * (.6 + .8 * pa) : pa) + .65 * pe;
       p0 = clamp(p0, .005, .985);
       let p = p0; const J = jinhak(jn, seats, st.kr && st.kr[o.uni], jn && +jn.cut > 0 ? cutDist(o, +jn.cut) : null); const w = st.wJ === undefined ? .5 : st.wJ; if (J && J.p) { let q = J.p < p0 ? Math.min(.85, w + .2) : w, tr = trust(jn, seats, J.p >= p0); J.why = tr.why; J.tw = tr.w; /* 둘이 다르면 낮은 쪽을 더 믿는다 */ q *= tr.w; p = sig((1 - q) * lg(p0) + q * lg(J.p)); }
       const adv = b - logit(o.mine), vRaw = -logit(o.nMid), pref = st.pref && +st.pref[o.uni] || 0;
       const wins = hist.filter(x => x >= o.mine).length;
-      const e = { o, id: o.id, gun, seats, opened, pa, pe, p0, p, J, adv, margin, v: vRaw - .5 * clamp(adv, -.5, 2) + pref * .15, vRaw, wins, hn: hist.length, cau: caution(o), chk: 0, note: '', high: adv > .15 /* ‘유리한 대학’ 탭과 같은 기준 */ }; const ck = st.chk && st.chk[fk(o)]; if (ck) { e.chk = ck[0]; e.note = ck[1] || ''; e.hak = ck[2] === 1; e.bad = ck[2] === 2; if (e.bad && !seen[fk(o)]) e.high = false; } if (seen[fk(o)]) e.chk = 3; e.diff = seen[fk(o)] === false; e.lean = e.chk < 1 && (e.high || e.bad); if (e.lean && !(J && J.p)) p = e.p = sig(lg(p) - (e.bad ? .8 : .25)); /* 확인 못 한 유리함은 조금 깎는다 */
+      const e = { o, id: o.id, gun, seats, opened, pa, pe, p0, p, J, adv, margin, v: vRaw - .5 * clamp(adv, -.5, 2) + pref * .15, vRaw, wins, hn: hist.length, cau: caution(o).concat(K.ub[o.uni] >= .04 ? ['이 대학은 최근 3년 내내 합격선이 예상보다 높게 나와 확률을 조금 낮췄습니다'] : []), chk: 0, note: '', high: adv > .15 /* ‘유리한 대학’ 탭과 같은 기준 */ }; const ck = st.chk && st.chk[fk(o)]; if (ck) { e.chk = ck[0]; e.note = ck[1] || ''; e.hak = ck[2] === 1; e.bad = ck[2] === 2; if (e.bad && !seen[fk(o)]) e.high = false; } if (seen[fk(o)]) e.chk = 3; e.diff = seen[fk(o)] === false; e.lean = e.chk < 1 && (e.high || e.bad); if (e.lean && !(J && J.p)) p = e.p = sig(lg(p) - (e.bad ? .8 : .25)); /* 확인 못 한 유리함은 조금 깎는다 */
       const safe2 = J && J.p ? J.p >= .85 : pe >= .9 && pa >= .62;
       e.cls = p >= .85 && safe2 ? '안정' : p >= .45 ? '적정' : p >= .2 ? '도전' : '위험';
       out.push(e);
@@ -209,9 +217,9 @@
     for (const a of g[0]) for (const b of g[1]) for (const c of g[2]) {
       const t = [a, b, c].filter(Boolean).sort((x, y) => y.v - x.v); if (!t.length) continue;
       let q = 1, E = 0; for (const e of t) { E += q * e.p * e.v; q *= 1 - e.p; }
-      R.push({ t: [a, b, c], E: E - q * opt.fail, fail: q, all: 1 - q, safe: t.some(e => e.cls === '안정' && !e.hak && !e.bad) });
+      R.push({ t: [a, b, c], E: E - q * opt.fail, fail: q, all: 1 - q, safe: t.some(e => e.cls === '안정' && !e.hak && !e.bad), dare: t.some(e => e.cls === '도전') });
     }
-    return R.sort((x, y) => y.safe - x.safe || y.E - x.E);
+    return R.sort((x, y) => y.safe - x.safe || (opt.dare ? y.dare - x.dare : 0) || y.E - x.E); /* 균형·공격은 도전 한 장을 먼저 챙긴다 */
   }
   /* 진학사 화면 글자 붙여넣기 → 칸 채우기 (라벨을 찾아 바로 뒤 숫자를 읽음, 반드시 사람이 확인) */
   function parsePaste(t) {
